@@ -33,6 +33,8 @@ class SpatialMemory:
         self._lock = threading.Lock()
 
     def _is_contradiction(self, a, r, b):
+        a = a.lower()
+        b = b.lower()
         for existing_a, existing_r, existing_b in self._triples:
             if existing_a == a and existing_b == b:
                 if (r, existing_r) in _CONTRADICTORY_PAIRS or (existing_r, r) in _CONTRADICTORY_PAIRS:

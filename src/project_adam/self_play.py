@@ -214,8 +214,14 @@ class SelfPlayLearner:
     # ── Dedup ───────────────────────────────────────────────────────
 
     def _dedup(self, queries):
+        seen = set()
+        exact_deduped = []
+        for q in queries:
+            if q not in seen:
+                seen.add(q)
+                exact_deduped.append(q)
         if not self._query_history or not self.agent.episodic_memory.embedder:
-            return queries
+            return exact_deduped
         result = []
         for q in queries:
             q_emb = self.agent.episodic_memory.encode(q)

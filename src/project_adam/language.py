@@ -243,6 +243,8 @@ class LanguageInterface:
             parts.append(f"Your uncertainty: {uncertainty:.1f}")
         if user_profile and user_profile.get("last_latent_z"):
             parts.append(f"Encoding complexity: {user_profile.get('last_latent_loss', 0):.3f}")
+        if user_profile and user_profile.get("text_complexity"):
+            parts.append(f"Text complexity: {user_profile.get('text_complexity', 0):.3f}")
         if user_profile and user_profile.get("procedural_hints"):
             hints = user_profile["procedural_hints"][-3:]
             parts.append(f"Related skills: {'; '.join(hints)}")

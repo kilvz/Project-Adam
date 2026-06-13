@@ -83,11 +83,18 @@ class OfflineConsolidator:
         logger.info(f"[consolidate] Replayed {top_k} episodes (avg_rpe={avg_rpe:.3f})")
     
     def _extract_td_features(self, episode):
-        """Extract TD-learnable features from an episode for replay."""
+        """Extract TD-learnable features from an episode for replay.
+
+        Uses stored td_features from live chat when available (C1 fix).
+        Falls back to reconstruction for episodes stored before the fix.
+        """
+        stored = episode.get("td_features")
+        if stored is not None and len(stored) >= 7:
+            return list(stored[:7])
+
         text = episode.get("text", "")
-        reward = episode.get("reward", 0.0)
         
-        # Reconstruct features similar to agent._build_td_features
+        # Fallback: reconstruct features from available episode data
         sentiment = 0.0
         engagement = min(1.0, len(text) / 100.0)
         interaction_norm = 0.0
@@ -96,7 +103,6 @@ class OfflineConsolidator:
         if self.embedder:
             try:
                 emb = self.embedder.encode(text, convert_to_numpy=True)
-                # Sentiment from embedding similarity to pos/neg refs
                 pos_refs = ["wonderful", "great", "love"]
                 neg_refs = ["terrible", "awful", "hate"]
                 pos_sims = [
@@ -112,12 +118,13 @@ class OfflineConsolidator:
             except Exception:
                 pass
         
-        rpe = episode.get("rpe", reward)
         sfl_q = episode.get("sfl_q", 0.5)
         enc_sparsity = episode.get("enc_sparsity", 0.0)
+        # Fallback sem_confidence: 0.5 neutral (was incorrectly rpe before C1 fix)
+        sem_confidence = 0.5
         
         return [sentiment, engagement, interaction_norm, topic_count,
-                sfl_q, enc_sparsity, rpe]
+                sfl_q, enc_sparsity, sem_confidence]
 
     # ========== STEP 3: ABSTRACT (Schema + Skill Generation) ==========
     def _abstract_to_skills(self, episodes):
@@ -193,21 +200,43 @@ class OfflineConsolidator:
 
         Encodes high-reward episodes through DiffMemory.store() which
         runs gradient descent on the memory MLP for novel patterns.
+        Uses enc_complexity and latent_z reconstruction loss as novelty
+        weighting signals (H3). Episodes with high complexity or high
+        latent loss are prioritized for storage.
         """
         if self.diffmemory is None or not episodes:
             return
-        high_reward = [
+        candidates = [
             e for e in episodes
-            if e.get("reward", 0) > 0.4 and len(e.get("text", "")) > 10
+            if len(e.get("text", "")) > 10
         ]
-        if not high_reward:
+        if not candidates:
             return
-        texts = [e["text"][:200] for e in high_reward]
+        # Score each candidate by novelty (enc_complexity + latent loss)
+        scored = []
+        for e in candidates:
+            reward = e.get("reward", 0)
+            if reward <= 0.4:
+                continue
+            enc_c = e.get("enc_complexity", 0.0)
+            latent_loss = e.get("latent_loss", 0.0)
+            # Novelty boost: high complexity or high latent loss = surprising
+            novelty = enc_c * 0.5 + min(1.0, latent_loss * 10.0) * 0.5
+            scored.append((novelty, reward, e))
+        if not scored:
+            return
+        # Sort by novelty descending, take top 10
+        scored.sort(key=lambda x: x[0], reverse=True)
+        high_novelty = [e for _, _, e in scored[:10]]
+        texts = [e["text"][:200] for e in high_novelty]
         if self.embedder:
             try:
                 embs = self.embedder.encode(texts, convert_to_numpy=True)
                 self.diffmemory.store(embs, texts=texts)
-                logger.debug("[consolidate-diffmemory] Stored %d patterns", len(texts))
+                logger.debug(
+                    "[consolidate-diffmemory] Stored %d patterns (novelty-weighted)",
+                    len(texts),
+                )
             except Exception as e:
                 logger.warning("[consolidate-diffmemory] Error: %s", e)
 

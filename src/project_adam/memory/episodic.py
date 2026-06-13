@@ -103,13 +103,15 @@ class EpisodicMemory:
                 if backend is not None:
                     self.episodes[-1]["backend"] = backend
 
-    def search(self, query, k=5):
+    def search(self, query, k=5, username=None):
         if not self.episodes or not query.strip():
             return []
         q_emb = self.encode(query)
         with self._lock:
             scored = []
             for ep in self.episodes:
+                if username and ep.get("username") != username:
+                    continue
                 ep_emb = ep.get("emb")
                 if ep_emb is None or ep_emb.size == 0:
                     continue
@@ -118,10 +120,14 @@ class EpisodicMemory:
             scored.sort(key=lambda x: -x[1])
         return scored[:k]
 
-    def search_by_keyword(self, keyword, k=5):
+    def search_by_keyword(self, keyword, k=5, username=None):
         keyword = keyword.lower().strip()
         with self._lock:
             indices = self._symbolic_index.get(keyword, [])
+            if not indices:
+                return []
+            if username:
+                indices = [i for i in indices if self.episodes[i].get("username") == username]
             if not indices:
                 return []
             results = [(self.episodes[i]["text"],

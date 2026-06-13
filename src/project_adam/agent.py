@@ -330,6 +330,7 @@ class CognitiveAgent:
         if self.episodic_memory.episodes:
             self.episodic_memory.episodes[-1].update({
                 "rpe": rpe,
+                "td_features": td_features,
                 "enc_sparsity": td_features[5],
                 "enc_complexity": enc_complexity,
                 "text_complexity": text_complexity,
@@ -345,6 +346,7 @@ class CognitiveAgent:
                 if self.episodic_memory.episodes:
                     latent_z_list = z[0].tolist()
                     self.episodic_memory.episodes[-1]["latent_z"] = latent_z_list
+                    self.episodic_memory.episodes[-1]["latent_loss"] = loss_val
                     if self.current_profile is not None:
                         self.current_profile["last_latent_z"] = latent_z_list[:5]
                         self.current_profile["last_latent_loss"] = round(loss_val, 4)
@@ -361,21 +363,25 @@ class CognitiveAgent:
         for sid in list(self.semantic_memory.schemas.keys())[:2]:
             related = self.semantic_memory.traverse(sid, "assimilated_from", max_hops=1)
             if related:
-                self.current_profile.setdefault("schema_connections", []).append(
-                    {"from": sid, "to": related[0][0], "via": related[0][1]}
-                )
+                sc = self.current_profile.setdefault("schema_connections", [])
+                sc.append({"from": sid, "to": related[0][0], "via": related[0][1]})
+                if len(sc) > 100:
+                    self.current_profile["schema_connections"] = sc[-100:]
         self._update_user_profile(user_input, reward, topics)
-        kw_results = self.episodic_memory.search_by_keyword(user_input)
+        kw_username = self.current_profile.get("name") if self.current_profile else None
+        kw_results = self.episodic_memory.search_by_keyword(user_input, username=kw_username)
         if kw_results:
-            self.current_profile.setdefault("keyword_matches", []).append(len(kw_results))
-        self._mint_custom_rules()
+            km = self.current_profile.setdefault("keyword_matches", [])
+            km.append(len(kw_results))
+            if len(km) > 100:
+                self.current_profile["keyword_matches"] = km[-100:]
+        self._mint_custom_rules(user_input)
 
         self.procedural_memory.record(user_input, self.current_profile.get("name", "") if self.current_profile else "", reward)
-        self.procedural_memory.update_from_rpe(reward)
+        self.procedural_memory.update_from_rpe(rpe)
         if reward < 0:
             self.procedural_memory.record_failure(user_input)
 
-        self.metacognitive.record_confidence(abs(reward))
         confidence, _ = self.metacognitive.estimate_confidence(None)
         talk_reason = self.metacognitive.should_self_talk(confidence, q_value)
         self_talk = self.language.generate_self_talk(talk_reason, user_input)
@@ -384,7 +390,10 @@ class CognitiveAgent:
 
         procedural_hint = self.procedural_memory.retrieve(user_input)
         if procedural_hint and self.current_profile:
-            self.current_profile.setdefault("procedural_hints", []).append(procedural_hint[:100])
+            ph = self.current_profile.setdefault("procedural_hints", [])
+            ph.append(procedural_hint[:100])
+            if len(ph) > 100:
+                self.current_profile["procedural_hints"] = ph[-100:]
 
         # DiffMemory retrieval — inject patterns into profile for system prompt
         if self.diffmemory is not None and self.episodic_memory.embedder is not None:
@@ -434,8 +443,12 @@ class CognitiveAgent:
         self._update_rule_weights(reward)
 
         self.metacognitive.record_outcome(used_search, reward=reward)
-        if confidence is not None:
-            self.metacognitive.should_search(confidence)
+        needs_search = confidence is not None and self.metacognitive.should_search(confidence)
+        if self.current_profile is not None:
+            if needs_search and not used_search:
+                self.current_profile["needs_search"] = True
+            else:
+                self.current_profile.pop("needs_search", None)
         self.metacognitive.learn(reward)
 
         if self.current_profile is not None:
@@ -467,10 +480,25 @@ class CognitiveAgent:
         if topics:
             novel = sum(1 for t in topics if t not in known)
             topic_novelty = min(1.0, novel / max(len(topics), 1))
+        # Recency signal from first_seen (L1/H3)
+        first_seen = profile.get("first_seen", 0)
+        now = time.time()
+        session_freshness = min(1.0, (now - first_seen) / 3600.0) if first_seen else 0.0
+        # Majority opinion weighted by RPE volatility (L1)
         rh = profile.get("reward_history", [])
-        majority_opinion = sum(rh[-10:]) / max(len(rh[-10:]), 1) if rh else 0.0
+        rpe_h = profile.get("rpe_history", [])
+        if rh:
+            base = sum(rh[-10:]) / max(len(rh[-10:]), 1)
+            if rpe_h:
+                volatility = sum(abs(r) for r in rpe_h[-10:]) / max(len(rpe_h[-10:]), 1)
+                volatility = max(0.01, volatility)
+                majority_opinion = base / (1.0 + volatility)
+            else:
+                majority_opinion = base
+        else:
+            majority_opinion = 0.0
         expert_endorsement = engagement * (0.5 + 0.5 * abs(sentiment))
-        popularity = min(1.0, profile.get("interaction_count", 0) / 50.0)
+        popularity = session_freshness
         return [sentiment, engagement, interaction_norm, topic_novelty,
                 majority_opinion, expert_endorsement, popularity]
 
@@ -492,7 +520,7 @@ class CognitiveAgent:
                 w *= 0.95
             profile["rule_weights"][i] = max(0.1, min(3.0, w))
 
-    def _mint_custom_rules(self):
+    def _mint_custom_rules(self, user_input=""):
         if self.current_profile is None:
             return
         profile = self.current_profile
@@ -506,6 +534,18 @@ class CognitiveAgent:
                     if not any(topic in c for c, _ in profile.get("custom_rules", [])):
                         profile.setdefault("custom_rules", []).append((cond, action))
                         logger.info("minted new rule: If %s, then %s...", cond, action[:50])
+        # Adopt distinctive user phrases for reuse in system prompt (H3)
+        import re as _re
+        if user_input:
+            adopted = profile.setdefault("adopted_phrases", {})
+            words = _re.findall(r'\b[A-Z][a-z]{3,}\b', user_input)
+            for word in words:
+                entry = adopted.setdefault(word, {"count": 0})
+                entry["count"] += 1
+            if len(adopted) > 20:
+                profile["adopted_phrases"] = dict(
+                    sorted(adopted.items(), key=lambda x: -x[1]["count"])[:20]
+                )
 
     def _lora_format_examples(self, episodes, max_examples=8):
         examples = []

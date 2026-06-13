@@ -1,8 +1,11 @@
+import logging
 import sqlite3
 import threading
 import pickle
 from pathlib import Path
 from ..config import get_memory_dir
+
+logger = logging.getLogger(__name__)
 
 
 def _init_db():
@@ -42,7 +45,11 @@ class SQLiteStore:
 
     def save(self, data):
         with self._lock:
-            blob = pickle.dumps(data)
+            try:
+                blob = pickle.dumps(data)
+            except (pickle.PicklingError, TypeError, AttributeError) as e:
+                logger.warning("Save failed for key=%s: %s", self.key, e)
+                return
             self._conn.execute("REPLACE INTO kv (key, value) VALUES (?,?)", (self.key, blob))
             self._conn.commit()
 
