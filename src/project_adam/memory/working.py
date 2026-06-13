@@ -103,5 +103,10 @@ class WorkingMemory:
     def get_gated_context(self, threshold=None):
         t = threshold or self.relevance_threshold
         with self._lock:
-            return [turn for turn, score in zip(self.turns, self.relevance_scores)
+            ctx = [turn for turn, score in zip(self.turns, self.relevance_scores)
                     if score >= t]
+            if self.goal:
+                ctx.insert(0, {"role": "goal", "content": self.goal})
+            if self.hypothesis_stack:
+                ctx.insert(0, {"role": "hypothesis", "content": self.hypothesis_stack[-1]})
+            return ctx

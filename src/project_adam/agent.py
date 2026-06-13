@@ -1,6 +1,7 @@
 import time
 import torch
 import json
+import threading as _threading
 from transformers import AutoModelForCausalLM, AutoTokenizer
 try:
     from peft import LoraConfig, get_peft_model
@@ -19,7 +20,7 @@ from .config import (BASE_MODEL, MODEL_0_5B,
 logger = logging.getLogger(__name__)
 from .persona import Persona
 from .profiles import UserProfileManager
-from .encoder import SensoryEncoder
+from .encoder import SensoryEncoder, TextEncoder
 from .memory.working import WorkingMemory
 from .memory.episodic import EpisodicMemory
 from .memory.semantic import SemanticMemory
@@ -31,9 +32,8 @@ from .metacog import MetacognitiveController
 from .search import WebSearch
 from .consolidator import OfflineConsolidator
 from .selector import ActionSelector
-from .rl_core import TDCore
-from .world_model import WorldModel
 from .rl_core import TDCore as _TDCore
+from .world_model import WorldModel
 
 
 class CognitiveAgent:
@@ -89,6 +89,10 @@ class CognitiveAgent:
         if HARDWARE_TIER in ("mid", "high"):
             from .encoder import VisionEncoder, AudioEncoder
             enc_dtype = model_dtype
+            # Vision and audio encoders are instantiated per architecture.md §1.
+            # They are ready for multi-modal input pipelines. When vision or audio
+            # data is available, call vision_encoder.train_step() / audio_encoder.train_step().
+            # TODO: wire into actual vision/audio data ingestion when multi-modal inputs arrive.
             self.vision_encoder = VisionEncoder(input_dim=2048, latent_dim=128, dtype=enc_dtype, hardware_tier=HARDWARE_TIER).to(DEVICE)
             self.audio_encoder = AudioEncoder(input_dim=1024, latent_dim=64, dtype=enc_dtype, hardware_tier=HARDWARE_TIER).to(DEVICE)
         else:
@@ -96,6 +100,14 @@ class CognitiveAgent:
             self.audio_encoder = None
 
         self.world_model = WorldModel()
+        self._wm_save_path = get_memory_dir() / "world_model.pkl"
+        if self._wm_save_path.exists():
+            try:
+                self.world_model.load(str(self._wm_save_path))
+                logger.info("Loaded world model from %s", self._wm_save_path)
+            except Exception:
+                logger.debug("Could not load world model, starting fresh")
+        self._dm_save_path = get_memory_dir() / "diffmemory.pt"
         self.web_search = WebSearch()
         self.working_memory = WorkingMemory(max_turns=64)
         self.language = LanguageInterface(self.model, self.tokenizer, persona=None, web_search=self.web_search, world_model=self.world_model, backend=self.backend, working_memory=self.working_memory, model_name=self.model_name)
@@ -127,7 +139,7 @@ class CognitiveAgent:
             logger.info("LoRA disabled — no local model")
 
         self.sfl_module = SFLModule(n_features=7).to(DEVICE)
-        self.td_core = TDCore(n_features=8)
+        self.td_core = _TDCore(n_features=7)
 
         self.diffmemory = None
         if DIFFMEMORY_CONFIG.get("enabled"):
@@ -144,10 +156,28 @@ class CognitiveAgent:
                 lr=DIFFMEMORY_CONFIG.get("lr", 1e-3),
                 device=DEVICE,
             )
+            if self._dm_save_path.exists():
+                try:
+                    dm_state = torch.load(str(self._dm_save_path), map_location=DEVICE, weights_only=True)
+                    self.diffmemory.load_state_dict(dm_state)
+                    logger.info("Loaded diffmemory state from %s", self._dm_save_path)
+                except Exception:
+                    logger.debug("Could not load diffmemory state, starting fresh")
 
         if self.episodic_memory.embedder:
             self.working_memory.set_embedder(self.episodic_memory.embedder)
         self.working_memory.set_episodic_memory(self.episodic_memory)
+
+        if self.episodic_memory.embedder:
+            self.procedural_memory.set_embedder(self.episodic_memory.embedder)
+
+        self.text_encoder = TextEncoder(
+            input_dim=768, latent_dim=128, dtype=model_dtype,
+            hardware_tier=ht,
+        ).to(DEVICE) if DEVICE else TextEncoder(
+            input_dim=768, latent_dim=128, dtype=model_dtype,
+            hardware_tier=ht,
+        )
 
         self.action_selector = ActionSelector(
             self.language,
@@ -179,6 +209,22 @@ class CognitiveAgent:
         from .persona_manager import PersonaManager
         self.persona_manager = PersonaManager()
 
+        self._idle_consolidation_thread = _threading.Thread(
+            target=self._idle_consolidation_loop, daemon=True,
+        )
+        self._idle_consolidation_thread.start()
+
+    def _idle_consolidation_loop(self):
+        """Background thread: runs consolidation every 300s when conversation active."""
+        while True:
+            _threading.Event().wait(300)
+            try:
+                if self.consolidator and self.working_memory.turns:
+                    self.consolidator.merge_episodes()
+                    logger.debug("[idle-consolidation] Background consolidation complete")
+            except Exception:
+                logger.debug("[idle-consolidation] Error during background cycle", exc_info=True)
+
     def _build_td_features(self, user_input, reward):
         profile = self.current_profile or {}
         sentiment = profile.get("avg_sentiment", 0.0)
@@ -187,6 +233,7 @@ class CognitiveAgent:
         topic_count = min(1.0, len(profile.get("topics", {})) / 20.0)
         sfl_q = self.sfl_module.q_history[-1] if self.sfl_module.q_history else 0.0
         enc_sparsity = 0.0
+        enc_complexity = 0.0
         if hasattr(self, 'sensory_encoder') and self.episodic_memory.embedder is not None:
             emb = self.episodic_memory.encode(user_input)
             if emb.shape[-1] == self.sensory_encoder.encoder[0].in_features:
@@ -195,12 +242,13 @@ class CognitiveAgent:
                     x_t = x_t.to(dtype=next(self.sensory_encoder.parameters()).dtype)
                     z, _ = self.sensory_encoder.forward(x_t)
                     enc_sparsity = float((torch.abs(z) < 0.01).float().mean())
+                    enc_complexity = float(self.sensory_encoder.compute_complexity(x_t))
         sem_confidence = 0.0
         if hasattr(self, 'semantic_memory') and user_input.strip():
             results = self.semantic_memory.retrieve(user_input, k=1)
             if results:
                 sem_confidence = float(results[0][2])
-        return [sentiment, engagement, interaction_norm, topic_count, reward, sfl_q, enc_sparsity, sem_confidence]
+        return [sentiment, engagement, interaction_norm, topic_count, sfl_q, enc_sparsity, sem_confidence], enc_complexity
 
     def chat(self, user_input, token_callback=None):
         self.working_memory.add("user", user_input)
@@ -210,6 +258,8 @@ class CognitiveAgent:
         detected = self.language.detect_user(user_input, known_names)
         if detected:
             is_new = detected not in known_names
+            if detected != getattr(self, "_current_user", "") and getattr(self, "_current_user", ""):
+                self.working_memory.clear()
             self.current_profile = self.user_profiles.set_current(detected)
             if is_new:
                 logger.info("hello %s, storing your profile", detected)
@@ -220,18 +270,19 @@ class CognitiveAgent:
         elif self.current_profile is None:
             self.current_profile = self.user_profiles.get_or_create("Stranger")
         self._current_user = self.current_profile.get("name", "")
+        current_username = self._current_user
 
         facts = self.semantic_memory.extract_facts(user_input)
         for cat, fact in facts:
             self.semantic_memory.add(cat, fact)
-            self.episodic_memory.add(fact, reward=0.7)
+            self.episodic_memory.add(fact, reward=0.7, username=current_username)
 
         speaker_conf = self.language.compute_utterance_likeness(user_input)
         self.world_model.observe_from_text(user_input, speaker_conf)
 
         spatial_rels = self.spatial_memory.extract_from_text(user_input)
         for rel in spatial_rels:
-            self.episodic_memory.add(f"[spatial] {rel} mentioned", reward=0.3)
+            self.episodic_memory.add(f"[spatial] {rel} mentioned", reward=0.3, username=current_username)
 
         is_question = any(user_input.lower().startswith(w)
                           for w in ["what", "why", "how", "when", "where",
@@ -249,14 +300,33 @@ class CognitiveAgent:
                             break
                     else:
                         self.semantic_memory.add("web_knowledge", result[:300])
-                    self.episodic_memory.add(f"[auto-search] {result[:200]}", reward=0.4)
+                    self.episodic_memory.add(f"[auto-search] {result[:200]}", reward=0.4, username=current_username)
+                knowledge = self.web_search.search_knowledge(user_input)
+                if knowledge:
+                    self.semantic_memory.add("knowledge", knowledge[:300])
+                    self.episodic_memory.add(f"[knowledge] {knowledge[:200]}", reward=0.3, username=current_username)
 
-        self.episodic_memory.add(user_input, context=str(self.working_memory.get_context(4)), backend=self.backend)
+        if facts:
+            hypothesis = f"User seems to be sharing information about {' and '.join(c for c, _ in facts)}"
+        elif is_question:
+            hypothesis = f"User is asking: {user_input}"
+        else:
+            hypothesis = f"User said: {user_input[:80]}"
+        self.working_memory.push_hypothesis(hypothesis)
+
+        self.episodic_memory.add(user_input, context=str(self.working_memory.get_context(4)), backend=self.backend, username=current_username)
 
         reward = _TDCore.compute_reward(user_input, self.current_profile, self.episodic_memory.embedder)
 
-        td_features = self._build_td_features(user_input, reward)
+        td_features, enc_complexity = self._build_td_features(user_input, reward)
         rpe = self.td_core.update(reward, td_features)
+
+        if self.episodic_memory.episodes:
+            self.episodic_memory.episodes[-1].update({
+                "rpe": rpe,
+                "enc_sparsity": td_features[5],
+                "enc_complexity": enc_complexity,
+            })
 
         if self.episodic_memory.embedder is not None:
             emb = self.episodic_memory.encode(user_input)
@@ -264,16 +334,28 @@ class CognitiveAgent:
                 x_t = torch.as_tensor(emb, dtype=torch.float32, device=DEVICE).unsqueeze(0)
                 x_t = x_t.to(dtype=next(self.sensory_encoder.parameters()).dtype)
                 enc_conf = self.metacognitive.estimate_confidence(None)[0]
-                _, z = self.sensory_encoder.train_step(x_t, rpe * max(0.5, enc_conf))
+                loss_val, z = self.sensory_encoder.train_step(x_t, rpe * max(0.5, enc_conf))
                 if self.episodic_memory.episodes:
-                    self.episodic_memory.episodes[-1]["latent_z"] = z[0].tolist()
+                    latent_z_list = z[0].tolist()
+                    self.episodic_memory.episodes[-1]["latent_z"] = latent_z_list
+                    if self.current_profile is not None:
+                        self.current_profile["last_latent_z"] = latent_z_list[:5]
+                        self.current_profile["last_latent_loss"] = round(loss_val, 4)
 
         features = self._build_sfl_features(user_input)
         f_t = torch.as_tensor(features, dtype=torch.float32, device=DEVICE)
         self.sfl_module.update(f_t, rpe)
         q_value = self.sfl_module(f_t).item()
+        if self.episodic_memory.episodes:
+            self.episodic_memory.episodes[-1]["sfl_q"] = q_value
 
         topics = self.semantic_memory.extract_topics(user_input, self.episodic_memory.embedder)
+        for sid in list(self.semantic_memory.schemas.keys())[:2]:
+            related = self.semantic_memory.traverse(sid, "assimilated_from", max_hops=1)
+            if related:
+                self.current_profile.setdefault("schema_connections", []).append(
+                    {"from": sid, "to": related[0][0], "via": related[0][1]}
+                )
         self._update_user_profile(user_input, reward, topics)
         kw_results = self.episodic_memory.search_by_keyword(user_input)
         if kw_results:
@@ -281,7 +363,7 @@ class CognitiveAgent:
         self._mint_custom_rules()
 
         self.procedural_memory.record(user_input, self.current_profile.get("name", "") if self.current_profile else "", reward)
-        self.procedural_memory.update_from_rpe(rpe)
+        self.procedural_memory.update_from_rpe(reward)
         if reward < 0:
             self.procedural_memory.record_failure(user_input)
 
@@ -309,20 +391,31 @@ class CognitiveAgent:
                 pass
 
         temperature = self.sfl_module.compute_temperature()
+        # Time-pressure: increases with session length to bias toward fast path
+        turn_count = len(self.working_memory.turns)
+        time_pressure = min(1.0, turn_count / 64.0)
         reply, used_search, web_context, meta_action = self.action_selector.select(
             user_input, self.working_memory.get_gated_context(),
             user_profile=self.current_profile,
             sfl_q=q_value, temperature=temperature,
             token_callback=token_callback,
+            time_pressure=time_pressure,
         )
 
         if meta_action == "REPLAY":
-            self.consolidator.merge_episodes(rpe=rpe)
+            self.consolidator.merge_episodes()
+            self.spatial_memory.consolidate()
         elif meta_action == "proceed" and not used_search:
             self.action_selector.record_fast_outcome(rpe)
 
+        self.working_memory.pop_hypothesis()
+
         if meta_action == "EXPLORE" and self.self_play is not None:
             self.self_play._run_immediately.set()
+
+        # Update confidence from generation logits for next turn (B-C4)
+        if hasattr(self.language, '_last_logits') and self.language._last_logits is not None:
+            self.metacognitive.estimate_confidence(self.language._last_logits)
 
         reply = self.language.apply_behavioral_rules(
             user_input, reply, reward, self.persona, self.current_profile
@@ -352,6 +445,7 @@ class CognitiveAgent:
             count = self.current_profile.get("interaction_count", 0)
             if count > 0 and count % 10 == 0:
                 self._lora_train_step(rpe)
+                self._save_cognitive_state()
 
         return reply
 
@@ -429,10 +523,11 @@ class CognitiveAgent:
         texts = self._lora_format_examples(candidates, max_examples=5)
         if not texts:
             return
+        trainable = [p for p in self.model.parameters() if p.requires_grad]
+        if not trainable:
+            return
         self.model.train()
-        optim = torch.optim.AdamW(
-            [p for p in self.model.parameters() if p.requires_grad], lr=1e-4
-        )
+        optim = torch.optim.AdamW(trainable, lr=1e-4)
         total_loss = 0.0
         rpe_scale = max(0.5, min(2.0, abs(rpe)))
         for i, text in enumerate(texts):
@@ -475,6 +570,9 @@ class CognitiveAgent:
             return
         if self._current_adapter != "base":
             self._save_adapter(self._current_adapter)
+        # Ensure model is in eval mode after any prior training step
+        if self.model is not None:
+            self.model.eval()
         user_path = self._adapter_dir / user
         adapter_exists = (user_path / "adapter_model.safetensors").exists()
         if adapter_exists:
@@ -487,6 +585,20 @@ class CognitiveAgent:
             except Exception as e:
                 logger.warning("Failed to load adapter for %s: %s", user, e)
         self._current_adapter = user
+        self._save_cognitive_state()
+
+    def _save_cognitive_state(self):
+        """Save world model and diffmemory state to disk."""
+        try:
+            self.world_model.save(str(self._wm_save_path))
+        except Exception as e:
+            logger.debug("Failed to save world model: %s", e)
+        if self.diffmemory is not None:
+            try:
+                dm_path = get_memory_dir() / "diffmemory.pt"
+                torch.save(self.diffmemory.state_dict(), dm_path)
+            except Exception as e:
+                logger.debug("Failed to save diffmemory: %s", e)
 
     def teacher_generate(self, query, temperature=None, max_tokens=None):
         """Generate a teacher response for a raw query (no persona, no metacog).

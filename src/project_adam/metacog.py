@@ -1,4 +1,5 @@
 import math
+import threading
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -67,6 +68,7 @@ class MetacognitiveController:
         self.recent_confidence = deque(maxlen=20)
         self.recent_rewards = deque(maxlen=20)
         self.strategy_history = deque(maxlen=20)
+        self._lock = threading.Lock()
         
         # Interaction tracking
         self.total = 0
@@ -107,15 +109,20 @@ class MetacognitiveController:
 
     def record_confidence(self, value):
         """Record model confidence estimate."""
-        self.confidence_history.append(value)
+        with self._lock:
+            self.confidence_history.append(value)
+
+    def _avg_confidence(self):
+        """Thread-safe confidence average."""
+        with self._lock:
+            if not self.confidence_history:
+                return 0.5
+            return sum(self.confidence_history) / len(self.confidence_history)
 
     def estimate_confidence(self, logits):
         """Estimate confidence and uncertainty from model logits."""
         if logits is None:
-            avg = (
-                sum(self.confidence_history) / max(len(self.confidence_history), 1)
-                if self.confidence_history else 0.5
-            )
+            avg = self._avg_confidence()
             return avg, 1.0 - avg
         
         # Entropy from softmax probabilities
@@ -147,8 +154,11 @@ class MetacognitiveController:
         self.strategy_history.append("act")
 
         # High confidence → always proceed (fast path)
+        # Reset learned state so learn() doesn't use stale features from prior low-conf turn
         if confidence is not None and confidence >= 0.7:
             self.consecutive_low_confidence = 0
+            self._last_features = None
+            self._last_action_idx = None
             self.last_action = "proceed"
             return "proceed"
 
@@ -250,6 +260,20 @@ class MetacognitiveController:
         # Clean up
         self._last_features = None
         self._last_action_idx = None
+
+    def should_explore(self, confidence=None, uncertainty=None, sfl_q=None):
+        with self._lock:
+            features = self._build_features(confidence, uncertainty, sfl_q)
+            with torch.no_grad():
+                logits = self._policy(features.unsqueeze(0)).squeeze(0)
+            probs = F.softmax(logits, dim=-1)
+            explore_prob = float(probs[0])
+            ask_prob = float(probs[2])
+            mixing = min(0.9, self.total / (self.total + self._rule_phase_length))
+            if torch.rand(1).item() < mixing:
+                return explore_prob > 0.3 or ask_prob > 0.3
+            rule_explore = self._rule_act(confidence, uncertainty, sfl_q) in ("EXPLORE", "ASK_FOR_HELP")
+            return rule_explore
 
     def should_self_talk(self, confidence, sfl_q=None):
         """Should Adam think out loud?"""

@@ -9,18 +9,22 @@ import pytest
 
 class TestEfficientCoding:
     def test_vae_with_learned_prior(self):
-        from project_adam.encoder import SensoryEncoder
-        src = inspect.getsource(SensoryEncoder.__init__)
+        from project_adam.encoder import _EncoderBase, SensoryEncoder
+        src = inspect.getsource(_EncoderBase.__init__)
         assert 'prior_mu' in src
         assert 'prior_logvar' in src
+        enc = SensoryEncoder()
+        assert hasattr(enc, 'prior_mu')
+        assert hasattr(enc, 'prior_logvar')
 
     def test_topk_sparsity(self):
         from project_adam.encoder import _SPARSITY_KEEP_FRAC
         assert _SPARSITY_KEEP_FRAC == 0.1
 
     def test_dedicated_encoders_per_modality(self):
-        from project_adam.encoder import SensoryEncoder, VisionEncoder, AudioEncoder
+        from project_adam.encoder import SensoryEncoder, TextEncoder, VisionEncoder, AudioEncoder
         assert SensoryEncoder is not None
+        assert TextEncoder is not None
         assert VisionEncoder is not None
         assert AudioEncoder is not None
 
@@ -312,9 +316,7 @@ class TestSelfPlay:
     def test_metacog_gate(self):
         with open('src/project_adam/self_play.py') as f:
             src = f.read()
-        assert 'last_action' in src
-        assert 'EXPLORE' in src
-        assert 'ASK_FOR_HELP' in src
+        assert 'should_explore' in src
 
     def test_rpe_at_storage(self):
         with open('src/project_adam/self_play.py') as f:

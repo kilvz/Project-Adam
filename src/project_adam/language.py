@@ -40,6 +40,7 @@ class LanguageInterface:
         self.model_name = model_name
         self._encdec_model = None
         self._encdec_tokenizer = None
+        self._last_logits = None
         if HARDWARE_TIER == "high":
             try:
                 from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
@@ -51,7 +52,7 @@ class LanguageInterface:
                 pass
 
     def _api_generate(self, messages, temperature=None, token_callback=None,
-                      meta_action=None, max_tokens=None):
+                      max_tokens=None):
         from .config import get_generation_config, build_gen_kwargs, BACKEND_CONFIG
         gen = get_generation_config(self.model_name)
         if temperature is not None:
@@ -112,19 +113,28 @@ class LanguageInterface:
         max_new_tokens = gen_kwargs.pop("max_new_tokens", 128)
 
         if self.model is None:
-            return ""
+            return "", None
         if self._encdec_model is not None and self._encdec_tokenizer is not None:
+            system_text = ""
+            for msg in messages:
+                if msg.get("role") == "system":
+                    system_text += msg["content"] + "\n"
             user_text = messages[-1]["content"] if messages else ""
-            enc = self._encdec_tokenizer(user_text, return_tensors="pt",
+            combined = (system_text + user_text).strip()
+            if not combined:
+                combined = user_text
+            enc = self._encdec_tokenizer(combined, return_tensors="pt",
                                          truncation=True, max_length=256).to(self._encdec_model.device)
             with torch.no_grad():
                 out = self._encdec_model.generate(**enc, max_new_tokens=max_new_tokens,
+                                                  output_scores=True, return_dict_in_generate=True,
                                                   **gen_kwargs)
-            return self._encdec_tokenizer.decode(out[0], skip_special_tokens=True).strip()
+            reply = self._encdec_tokenizer.decode(out[0], skip_special_tokens=True).strip()
+            logits = None
+            if hasattr(out, 'scores') and out.scores:
+                logits = torch.stack(out.scores)[-1:]
+            return reply, logits
 
-        system = self.build_prompt(None, None, None, None)
-        if system:
-            messages.insert(0, {"role": "system", "content": system})
         text = self.tokenizer.apply_chat_template(
             messages, tokenize=False, add_generation_prompt=True
         )
@@ -141,12 +151,17 @@ class LanguageInterface:
             streamer=streamer,
             stopping_criteria=stopping_criteria,
             max_new_tokens=max_new_tokens,
+            output_scores=True,
+            return_dict_in_generate=True,
             **gen_kwargs,
         )
 
+        outputs_ref = []
+
         def generate():
             with torch.no_grad():
-                self.model.generate(**generation_kwargs)
+                out = self.model.generate(**generation_kwargs)
+                outputs_ref.append(out)
 
         thread = threading.Thread(target=generate, daemon=True)
         thread.start()
@@ -158,11 +173,15 @@ class LanguageInterface:
             reply += tok
 
         thread.join(timeout=30)
-        return reply.strip()
+
+        logits = None
+        if outputs_ref and hasattr(outputs_ref[0], 'scores') and outputs_ref[0].scores:
+            logits = torch.stack(outputs_ref[0].scores)[-1:]
+        return reply.strip(), logits
 
     def generate(self, messages, meta_action=None, token_callback=None,
                  temperature=0.7, user_profile=None, confidence=None,
-                 uncertainty=None):
+                 uncertainty=None, memory_context=None):
         used_search = False
         web_context = None
         if self.web_search is not None:
@@ -178,23 +197,23 @@ class LanguageInterface:
                 web_context = result
 
         msgs = list(messages)
-        system = self.build_prompt(user_profile, web_context, web_context,
+        system = self.build_prompt(user_profile, memory_context, web_context,
                                    meta_action, confidence=confidence,
                                    uncertainty=uncertainty)
         if system:
             msgs.insert(0, {"role": "system", "content": system})
 
+        logits = None
         if self.backend == "api":
             reply = self._api_generate(
                 msgs, temperature=temperature, token_callback=token_callback,
-                meta_action=meta_action,
             )
             if not reply:
-                reply = self._local_generate(
+                reply, logits = self._local_generate(
                     msgs, temperature=temperature, token_callback=token_callback,
                 )
         else:
-            reply = self._local_generate(
+            reply, logits = self._local_generate(
                 msgs, temperature=temperature, token_callback=token_callback,
             )
 
@@ -203,6 +222,9 @@ class LanguageInterface:
             self.world_model.observe_from_text(reply, speaker_conf)
         if self.working_memory is not None and reply:
             self.working_memory.add("adam", reply)
+
+        # Store last logits for confidence estimation by caller
+        self._last_logits = logits
         return reply, used_search, web_context
 
     def build_prompt(self, user_profile, memory_context, web_context,
@@ -219,6 +241,18 @@ class LanguageInterface:
             parts.append(f"Your confidence: {confidence:.1f}")
         if uncertainty is not None:
             parts.append(f"Your uncertainty: {uncertainty:.1f}")
+        if user_profile and user_profile.get("last_latent_z"):
+            parts.append(f"Encoding complexity: {user_profile.get('last_latent_loss', 0):.3f}")
+        if user_profile and user_profile.get("procedural_hints"):
+            hints = user_profile["procedural_hints"][-3:]
+            parts.append(f"Related skills: {'; '.join(hints)}")
+        if user_profile and user_profile.get("schema_connections"):
+            conns = user_profile["schema_connections"][-3:]
+            link_strs = [f"{c['from']}->{c['to']}" for c in conns]
+            parts.append(f"Schema links: {'; '.join(link_strs)}")
+        if user_profile and user_profile.get("keyword_matches"):
+            recent_kw = sum(user_profile["keyword_matches"][-5:])
+            parts.append(f"Keyword recall: {recent_kw} matches recently")
         if memory_context:
             parts.append(f"Memory: {memory_context}")
         if web_context:
@@ -312,6 +346,9 @@ class LanguageInterface:
         return None
 
     def encode(self, text):
+        """Tokenize text to model inputs. Available for callers that need direct
+        tokenizer access. Currently unused — consider replacing inline tokenizer
+        calls with this for consistency."""
         if self.tokenizer is None:
             return None
         return self.tokenizer(text, return_tensors="pt").to(self.model.device) if self.model else None

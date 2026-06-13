@@ -11,6 +11,7 @@ Titans-aligned features:
 
 import logging
 import threading
+import time
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -106,6 +107,10 @@ class DiffMemory:
         else:
             embeddings = embeddings.float().to(self.device)
 
+        # Reset momentum each store call so surprise from unrelated batches
+        # doesn't leak across consolidation cycles (B-C8).
+        self._momentum = 0.0
+
         for i in range(embeddings.shape[0]):
             emb = embeddings[i:i+1]
             with torch.no_grad():
@@ -139,7 +144,7 @@ class DiffMemory:
                 self.patterns.append({
                     "embedding": emb.detach().cpu().numpy().flatten(),
                     "text": text,
-                    "usage_count": 0,
+                    "last_access": time.time(),
                 })
 
         self._prune()
@@ -179,7 +184,7 @@ class DiffMemory:
         results = []
         for sim, p in scores[:k]:
             if sim > 0.5:
-                p["usage_count"] += 1
+                p["last_access"] = time.time()
                 results.append((p.get("text", ""), round(sim, 3)))
         return results
 
@@ -212,11 +217,11 @@ class DiffMemory:
             self.patterns = kept[-self.max_patterns:] if len(kept) > self.max_patterns else kept
 
     def _prune(self):
-        """Simple capacity cap — keeps within max_patterns."""
+        """LRU capacity cap — evicts least recently accessed patterns."""
         with self._pattern_lock:
             if len(self.patterns) <= self.max_patterns:
                 return
-            self.patterns.sort(key=lambda p: p["usage_count"])
+            self.patterns.sort(key=lambda p: p.get("last_access", 0))
             self.patterns = self.patterns[-self.max_patterns:]
 
     def state_dict(self):
@@ -235,12 +240,15 @@ class DiffMemory:
 
     def stats(self):
         with self._pattern_lock:
-            avg_usage = (sum(p["usage_count"] for p in self.patterns) /
-                         max(len(self.patterns), 1))
+            now = time.time()
+            oldest = now
+            if self.patterns:
+                oldest = min(p.get("last_access", now) for p in self.patterns)
+            age = now - oldest
             return {
                 "num_patterns": len(self.patterns),
                 "max_patterns": self.max_patterns,
-                "avg_usage": round(avg_usage, 2),
+                "oldest_pattern_age_s": round(age, 1),
                 "depth": self.depth,
                 "momentum": round(self._momentum, 4),
             }

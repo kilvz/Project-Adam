@@ -15,12 +15,32 @@ class WorldModel:
         self._obs_var = obs_var
         self._transition_var = transition_var
 
-    def observe(self, entity, attribute, value, confidence=1.0):
+    def _compute_obs_var(self, confidence, speaker_likelihood=None):
+        """Compute observation variance from confidence and optional speaker likelihood.
+
+        The speaker likelihood P(utterance | beliefs) modulates how much weight
+        to give an observation. High likelihood (expected utterance) → confirm
+        existing belief. Low likelihood (surprising utterance) → more cautious update.
+        """
+        base = self._obs_var / max(confidence, 0.01)
+        if speaker_likelihood is not None:
+            # Scale obs_var by inverse likelihood: high likelihood = lower variance
+            base = base / max(speaker_likelihood, 0.1)
+        return base
+
+    def observe_bayesian(self, entity, attribute, value, speaker_likelihood=0.5):
+        """Bayesian observation with explicit speaker model likelihood.
+
+        Uses P(utterance | beliefs) to modulate the observation weight.
+        """
+        return self.observe(entity, attribute, value, confidence=speaker_likelihood)
+
+    def observe(self, entity, attribute, value, confidence=1.0, speaker_likelihood=None):
         if not entity or not attribute:
             return
         entity = entity.lower()
         value = float(value)
-        obs_var = self._obs_var / max(confidence, 0.01)
+        obs_var = self._compute_obs_var(confidence, speaker_likelihood)
         with self._lock:
             prev = self.entities.get(entity, {}).get(attribute)
             ent = self.entities.setdefault(entity, {})
@@ -95,6 +115,35 @@ class WorldModel:
     def uncertainty(self, entity, attribute):
         _, var, _ = self.entities.get(entity.lower(), {}).get(attribute, (0.0, self._prior_var, 0))
         return math.sqrt(var)
+
+    def save(self, path):
+        import pickle
+        with self._lock:
+            data = {
+                "entities": self.entities,
+                "causal_edges": self._causal_edges,
+                "transition_history": dict(self._transition_history),
+                "prior_mean": self._prior_mean,
+                "prior_var": self._prior_var,
+                "obs_var": self._obs_var,
+                "transition_var": self._transition_var,
+            }
+        with open(path, "wb") as f:
+            pickle.dump(data, f)
+
+    def load(self, path):
+        import pickle
+        from collections import defaultdict
+        with open(path, "rb") as f:
+            data = pickle.load(f)
+        with self._lock:
+            self.entities = data.get("entities", {})
+            self._causal_edges = data.get("causal_edges", [])
+            self._transition_history = defaultdict(list, data.get("transition_history", {}))
+            self._prior_mean = data.get("prior_mean", self._prior_mean)
+            self._prior_var = data.get("prior_var", self._prior_var)
+            self._obs_var = data.get("obs_var", self._obs_var)
+            self._transition_var = data.get("transition_var", self._transition_var)
 
     def simulate(self, entity, attribute, value):
         pred = self.predict_transition(entity, attribute)

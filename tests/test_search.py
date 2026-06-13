@@ -54,7 +54,7 @@ def test_load_cache_invalid_json(tmp_path, search):
     assert search.cache == {}
 
 @patch("project_adam.WebSearch._search_wikipedia")
-def test_no_fallback_to_wikipedia(mock_wiki, search):
+def test_no_wikipedia_when_ddgs_unavailable(mock_wiki, search):
     search.ddgs = None
     mock_wiki.return_value = "Wikipedia result"
     result = search.search("test query")
@@ -62,16 +62,16 @@ def test_no_fallback_to_wikipedia(mock_wiki, search):
     mock_wiki.assert_not_called()
 
 @patch("project_adam.WebSearch._search_wikipedia")
-def test_ddgs_returns_none_on_error(mock_wiki, search):
+def test_ddgs_failure_does_not_leak_to_wikipedia(mock_wiki, search):
     mock_ddgs = MagicMock()
     mock_ddgs.text.side_effect = Exception("DDGS failed")
     search.ddgs = mock_ddgs
-    mock_wiki.return_value = "Wikipedia fallback"
+    mock_wiki.return_value = "Wikipedia result"
     result = search.search("test")
     assert result is None
 
 @patch("project_adam.WebSearch._search_wikipedia")
-def test_both_fail_return_none(mock_wiki, search):
+def test_ddgs_wikipedia_both_return_none(mock_wiki, search):
     search.ddgs = None
     mock_wiki.return_value = None
     result = search.search("something random")

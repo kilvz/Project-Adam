@@ -48,7 +48,7 @@ class EpisodicMemory:
         self._store.save(self.episodes)
 
     def add(self, text, reward=0.0, rpe=None, context=None, action=None,
-            backend=None):
+            backend=None, username=None):
         with self._lock:
             if self.embedder and len(self.episodes) > 0:
                 new_emb = self.encode(text)
@@ -86,6 +86,7 @@ class EpisodicMemory:
                 "backend": backend,
                 "ts": time.time(),
                 "count": 1,
+                "username": username,
             }
             if self.embedder:
                 entry["emb"] = self.encode(text)

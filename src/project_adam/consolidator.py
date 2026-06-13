@@ -65,11 +65,11 @@ class OfflineConsolidator:
         # Extract features from top replay episodes
         top_k = min(10, len(replay_candidates))
         total_rpe = 0.0
-        
+
         for ep in replay_candidates[:top_k]:
             features = self._extract_td_features(ep)
-            reward = ep.get("reward", 0.0)
-            
+            reward = ep.get("reward", 0.0) * _REPLAY_WEIGHT
+
             # Re-run TD learning with prioritized weight
             rpe = self.td_core.update(reward, features)
             total_rpe += abs(rpe)
@@ -116,8 +116,8 @@ class OfflineConsolidator:
         sfl_q = episode.get("sfl_q", 0.5)
         enc_sparsity = episode.get("enc_sparsity", 0.0)
         
-        return [sentiment, engagement, interaction_norm, topic_count, 
-                reward, sfl_q, enc_sparsity, rpe]
+        return [sentiment, engagement, interaction_norm, topic_count,
+                sfl_q, enc_sparsity, rpe]
 
     # ========== STEP 3: ABSTRACT (Schema + Skill Generation) ==========
     def _abstract_to_skills(self, episodes):
@@ -132,8 +132,8 @@ class OfflineConsolidator:
         
         # Group episodes by high reward
         high_reward_eps = [
-            e for e in episodes 
-            if e.get("reward", 0) > 0.4
+            e for e in episodes
+            if e.get("reward", 0) * _ABSTRACT_WEIGHT > 0.4 * _ABSTRACT_WEIGHT
         ]
         
         if len(high_reward_eps) < 3:
@@ -172,28 +172,18 @@ class OfflineConsolidator:
                                 used.add(j)
                     clusters.append(cluster)
                 
-                # Abstract each cluster into a skill
-                for cluster_id, cluster in enumerate(clusters):
-                    if len(cluster) >= 2:  # Only abstract repeated patterns
-                        # Find common action
-                        actions = [c[1] for c in cluster]
-                        most_common_action = max(
-                            set(actions), 
-                            key=actions.count
-                        )
-                        avg_reward = sum(c[2] for c in cluster) / len(cluster)
-                        
-                        # Record as abstracted skill
-                        context_example = cluster[0][0]
-                        self.procedural.record(
-                            context_example, 
-                            most_common_action, 
-                            avg_reward
-                        )
-                        logger.debug(
-                            f"[consolidate-abstract] Cluster {cluster_id}: "
-                            f"{len(cluster)} examples → skill"
-                        )
+                    # Abstract each cluster into a semantic schema
+                    for cluster_id, cluster in enumerate(clusters):
+                        if len(cluster) >= 2:  # Only abstract repeated patterns
+                            # Store as semantic schema (architecture: step 3 abstracts
+                            # repeated patterns into schemata, not procedural skills)
+                            context_example = cluster[0][0]
+                            category = f"pattern_{cluster_id}"
+                            self.semantic.add(category, context_example[:200])
+                            logger.debug(
+                                f"[consolidate-abstract] Cluster {cluster_id}: "
+                                f"{len(cluster)} examples → schema '{category}'"
+                            )
             except Exception as e:
                 logger.warning(f"[consolidate-abstract] Error: {e}")
 
@@ -230,8 +220,8 @@ class OfflineConsolidator:
         if self.episodic is None:
             return
         
-        # Let episodic memory prune itself (uses reward threshold)
-        self.episodic.prune(threshold=0.2)
+        # Let episodic memory prune itself (uses reward threshold, weighted by _PRUNE_WEIGHT)
+        self.episodic.prune(threshold=0.2 * (1 - _PRUNE_WEIGHT))
         logger.debug("[consolidate] Pruned episodic memory")
 
     # ========== STEP 5: UPDATE WORLD MODEL ==========
@@ -243,8 +233,8 @@ class OfflineConsolidator:
             return
         
         # Prioritize high-reward episodes
-        high_reward = [e for e in episodes if e.get("reward", 0) > 0.3]
-        
+        high_reward = [e for e in episodes if e.get("reward", 0) * _WM_WEIGHT > 0.3 * _WM_WEIGHT]
+
         for ep in high_reward[-10:]:
             text = ep.get("text", "")
             if len(text) > 10:
@@ -269,10 +259,11 @@ class OfflineConsolidator:
         if self.procedural is None:
             return
         
-        # Filter high-confidence episodes
+        # Filter high-confidence episodes (weighted by _PROCEDURAL_WEIGHT)
+        thresh = 0.3 * (1 + _PROCEDURAL_WEIGHT)
         candidates = [
-            e for e in episodes 
-            if e.get("reward", 0) > 0.3 and e.get("action")
+            e for e in episodes
+            if e.get("reward", 0) > thresh and e.get("action")
         ]
         
         if not candidates:
@@ -320,7 +311,7 @@ class OfflineConsolidator:
             pass
 
     # ========== MAIN CONSOLIDATION ENTRY POINT ==========
-    def merge_episodes(self, rpe=None):
+    def merge_episodes(self):
         """
         Execute the full 6-step offline consolidation cycle.
         
@@ -346,10 +337,14 @@ class OfflineConsolidator:
         logger.info("[Step 3] Abstracting repeated patterns into skills...")
         self._abstract_to_skills(episodes)
         self._update_diffmemory(episodes)
+        if self.diffmemory is not None:
+            self.diffmemory.consolidate()
         
         # ===== STEP 4: PRUNE =====
         logger.info("[Step 4] Pruning redundant memories...")
         self._prune_memories()
+        # Refresh snapshot so later steps see the pruned list (B-C9)
+        episodes = list(self.episodic.episodes)
         
         # ===== STEP 5: UPDATE WORLD MODEL =====
         logger.info("[Step 5] Updating world model...")

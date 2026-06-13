@@ -56,6 +56,8 @@ class SemanticMemory:
                 else:
                     self.schemas = raw
                     self._next_id = len(raw)
+        if not isinstance(self.graph, defaultdict):
+            self.graph = defaultdict(list, self.graph)
 
     def _init_embedder(self):
         try:

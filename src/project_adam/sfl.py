@@ -1,5 +1,6 @@
 import torch
 import torch.nn as nn
+from collections import deque
 
 
 class SFLModule(nn.Module):
@@ -7,7 +8,7 @@ class SFLModule(nn.Module):
         super().__init__()
         self.fc = nn.Linear(n_features, 1)
         self.lr = lr
-        self.q_history = []
+        self.q_history = deque(maxlen=100)
 
     def forward(self, features):
         return self.fc(features)

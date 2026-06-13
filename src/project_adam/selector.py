@@ -87,6 +87,7 @@ class ActionSelector:
         if not entities:
             return None
         scores = []
+        uncertainties = []
         for e in entities[:5]:
             e_lower = e.lower()
             current = self.world_model.query(e_lower, "sentiment")
@@ -95,6 +96,7 @@ class ActionSelector:
             sim_val = self.world_model.simulate(e_lower, "sentiment", 0.0)
             if sim_val != 0.0:
                 scores.append(sim_val)
+                uncertainties.append(0.5)
                 continue
             _, var, _ = current.get("sentiment", (0.0, 1.0, 0))
             pred = self.world_model.predict_transition(e_lower, "sentiment")
@@ -102,10 +104,12 @@ class ActionSelector:
                 mean_delta, delta_uncertainty = pred
                 trajectory_score = mean_delta - delta_uncertainty * 0.5
                 scores.append(trajectory_score)
+                uncertainties.append(delta_uncertainty)
         if not scores:
             return None
         avg_score = sum(scores) / len(scores)
-        return avg_score
+        avg_uncertainty = sum(uncertainties) / len(uncertainties)
+        return {"score": avg_score, "uncertainty": avg_uncertainty, "n": len(scores)}
 
     def _consult_world_model(self, user_input):
         if self.world_model is None:
@@ -116,15 +120,25 @@ class ActionSelector:
             u = self.world_model.uncertainty(e.lower(), "sentiment")
             if u is not None and u > 0.5:
                 high_uncertainty.append((e, round(u, 2)))
+        parts = []
         if high_uncertainty:
-            return "Uncertain about: " + ", ".join(f"{n}(σ={u})" for n, u in high_uncertainty)
-        return None
+            parts.append("Uncertain about: " + ", ".join(f"{n}(σ={u})" for n, u in high_uncertainty))
+        causal = self.world_model.get_causal_graph()
+        input_entities = set(e.lower() for e in entities)
+        relevant_edges = [
+            (c, e, r) for c, e, r in causal[-20:]
+            if c in input_entities or e in input_entities
+        ]
+        if relevant_edges:
+            edges_str = "; ".join(f"{c} {r} {e}" for c, e, r in relevant_edges[:5])
+            parts.append(f"Causal: {edges_str}")
+        return "\n".join(parts) if parts else None
 
-    def _slow_path(self, user_input, user_profile=None,
+    def _slow_path(self, user_input, context=None, user_profile=None,
                    sfl_q=None, temperature=0.7, token_callback=None,
                    confidence=None, uncertainty=None):
         if self.td_core is not None:
-            features = [0.5, 0.5, sfl_q if sfl_q else 0.5, 0.0, 0.5, 0.0, 0.0, 0.0]
+            features = [0.5, 0.5, sfl_q if sfl_q else 0.5, 0.0, 0.0, 0.0, 0.0]
             policy_probs = self.td_core.get_policy(features)
             policy_explore = float(policy_probs[0]) if len(policy_probs) > 0 else 0.2
             temperature = max(0.3, min(0.9, temperature + policy_explore * 0.2))
@@ -137,7 +151,13 @@ class ActionSelector:
         )
         self._last_meta_action = meta_action
 
-        traj_score = self._simulate_trajectories(user_input)
+        traj_data = self._simulate_trajectories(user_input)
+        if traj_data is not None:
+            traj_score = traj_data["score"]
+            traj_uncertainty = traj_data["uncertainty"]
+        else:
+            traj_score = None
+            traj_uncertainty = None
         if traj_score is not None and traj_score < -0.1 and meta_action == "proceed":
             meta_action = "STOP_AND_THINK"
             self._last_meta_action = "STOP_AND_THINK"
@@ -146,14 +166,18 @@ class ActionSelector:
             self._last_meta_action = "EXPLORE"
 
         wm_state = self._consult_world_model(user_input)
-        if wm_state and meta_action == "proceed":
-            meta_action = "EXPLORE"
-            self._last_meta_action = "EXPLORE"
-
-        if traj_score is not None:
-            temperature = max(0.3, min(0.9, temperature + traj_score * 0.1))
 
         messages = [{"role": "user", "content": user_input}]
+
+        # Inject world model state into context (HW2)
+        if wm_state:
+            messages.insert(0, {"role": "system", "content": f"Situation: {wm_state}"})
+            if meta_action == "proceed":
+                meta_action = "EXPLORE"
+                self._last_meta_action = "EXPLORE"
+
+        if traj_score is not None:
+            temperature = max(0.3, min(0.9, temperature + traj_score * 0.1 + (traj_uncertainty or 0) * 0.05))
         if self.spatial is not None:
             entities_in = re.findall(r'\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\b', user_input)
             spatial_rel_text = ""
@@ -161,12 +185,21 @@ class ActionSelector:
                 rels = self.spatial.query(ent)
                 if rels:
                     spatial_rel_text += f" {ent}: " + ", ".join(f"{r} {b}" for r, b in rels[:3])
+                traversed = self.spatial.traverse(ent, "inside", max_hops=2)
+                if traversed:
+                    spatial_rel_text += f" {ent} cont: " + ", ".join(f"{r}->{b}" for r, b, d in traversed[:3])
+            conflicts = self.spatial.conflicts()
+            if conflicts:
+                spatial_rel_text += " [conflict] " + ", ".join(
+                    f"{a}/{r}/{b}" for a, r, b, _ in conflicts[:2]
+                )
             if spatial_rel_text:
                 messages.insert(0, {"role": "system", "content": f"Spatial: {spatial_rel_text}"})
         reply, used_search, web_context = self.language.generate(
             messages, meta_action=meta_action,
             temperature=temperature,
             user_profile=user_profile,
+            memory_context=context,
             confidence=confidence,
             uncertainty=uncertainty,
             token_callback=token_callback,
@@ -174,13 +207,17 @@ class ActionSelector:
         return reply, used_search, web_context, meta_action
 
     def select(self, user_input, context, user_profile=None,
-               sfl_q=None, temperature=0.7, token_callback=None):
+               sfl_q=None, temperature=0.7, token_callback=None,
+               time_pressure=0.0):
         if not isinstance(user_input, str) or not user_input.strip():
             return "", False, None, "proceed"
 
         confidence, uncertainty = self.metacognitive.estimate_confidence(None)
 
-        if confidence >= 0.7 and uncertainty < 0.4 and len(user_input) < 50:
+        # Time-pressure: reduce fast-path thresholds under time pressure
+        fp_conf_thresh = 0.7 - time_pressure * 0.3
+        fp_uncert_thresh = 0.4 + time_pressure * 0.3
+        if confidence >= fp_conf_thresh and uncertainty < fp_uncert_thresh and len(user_input) < 50:
             reply, intent, idx = self._fast_path(user_input)
             if reply is not None:
                 self._last_fast_intent = intent
@@ -190,7 +227,7 @@ class ActionSelector:
                         token_callback(tok)
                 return reply, False, None, "proceed"
 
-        return self._slow_path(user_input, user_profile=user_profile,
+        return self._slow_path(user_input, context=context, user_profile=user_profile,
                                 sfl_q=sfl_q, temperature=temperature,
                                 confidence=confidence, uncertainty=uncertainty,
                                 token_callback=token_callback)

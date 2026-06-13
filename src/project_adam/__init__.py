@@ -3,11 +3,12 @@ from .config import (DEVICE, MODEL_3B, MODEL_1_5B, MODEL_0_5B, BASE_MODEL,
                      BACKEND_CONFIG, HARDWARE_TIER, GPU_VRAM_GB, GPU_COMPUTE_CAP,
                      get_memory_dir, set_memory_dir,
                      load_config, setup_logging, get_4bit_config,
-                     SELF_PLAY_CONFIG, DIFFMEMORY_CONFIG)
+                     SELF_PLAY_CONFIG, DIFFMEMORY_CONFIG,
+                     get_generation_config, build_gen_kwargs)
 load_config()
 from .persona import Persona
 from .profiles import UserProfileManager
-from .encoder import SensoryEncoder, VisionEncoder, AudioEncoder
+from .encoder import SensoryEncoder, VisionEncoder, AudioEncoder, TextEncoder
 from .memory.working import WorkingMemory
 from .memory.episodic import EpisodicMemory
 from .memory.semantic import SemanticMemory
@@ -42,7 +43,7 @@ __all__ = [
     "load_config", "setup_logging",
     "get_cached_agent", "SELF_PLAY_CONFIG", "DIFFMEMORY_CONFIG", "get_generation_config", "build_gen_kwargs",
     "Persona", "UserProfileManager",
-    "SensoryEncoder", "VisionEncoder", "AudioEncoder",
+    "SensoryEncoder", "VisionEncoder", "AudioEncoder", "TextEncoder",
     "WorkingMemory", "EpisodicMemory", "SemanticMemory",
     "ProceduralMemory", "SpatialMemory", "SQLiteStore",
     "LanguageInterface",

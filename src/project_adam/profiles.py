@@ -67,5 +67,8 @@ class UserProfileManager:
             return list(self.profiles.keys())
 
     def remove(self, name):
+        """Remove a user profile. Currently only called from CLI (cli.py),
+        not from the core agent loop. Available for future user-management
+        workflows or session cleanup."""
         with self._lock:
             self.profiles.pop(name, None)

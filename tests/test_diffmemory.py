@@ -89,7 +89,7 @@ class TestDiffMemory:
         assert "max_patterns" in stats
         assert "depth" in stats
         assert "momentum" in stats
-        assert "avg_usage" in stats
+        assert "oldest_pattern_age_s" in stats
         assert stats["max_patterns"] == 5
         assert stats["depth"] == 2
         assert stats["num_patterns"] == 0

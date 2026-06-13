@@ -150,8 +150,13 @@ class Persona:
         if self.philosophy:
             parts.append(self.philosophy[:1000])
         if self.behavior_rules:
+            if user_profile:
+                rule_weights = user_profile.get("rule_weights", {})
+                selected = self.select_weighted_rules(k=self._max_rules, rule_weights=rule_weights)
+            else:
+                selected = self.behavior_rules[:self._max_rules]
             rules_str = "\n".join(
-                f"- If {c}, then {a}" for c, a in self.behavior_rules[:self._max_rules]
+                f"- If {c}, then {a}" for c, a in selected
             )
             parts.append(f"behavioral rules:\n{rules_str}")
         if self.language_patterns:

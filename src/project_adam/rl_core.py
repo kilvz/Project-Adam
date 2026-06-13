@@ -1,3 +1,4 @@
+import threading
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -42,9 +43,6 @@ class ActorNetwork(nn.Module):
         return self.fc(x)
 
 
-ALPHA = 1e-3
-
-
 class TDCore:
     def __init__(self, n_features=6, gamma=0.95, lmbda=0.8, lr=1e-3, actor_lr=1e-4):
         self.value_net = ValueNetwork(n_features)
@@ -55,18 +53,8 @@ class TDCore:
         self.eligibility = {}
         self.last_features = None
         self.rpe_history = []
-        self._rpe_listeners = []
         self._actor_optimizer = torch.optim.Adam(self.actor_net.parameters(), lr=actor_lr)
-
-    def register_rpe_listener(self, fn):
-        self._rpe_listeners.append(fn)
-
-    def _broadcast_rpe(self, rpe):
-        for fn in self._rpe_listeners:
-            try:
-                fn(rpe)
-            except Exception:
-                pass
+        self._lock = threading.Lock()
 
     def predict(self, features):
         t = torch.as_tensor(features, dtype=torch.float32).unsqueeze(0)
@@ -79,50 +67,55 @@ class TDCore:
             logits = self.actor_net(t).squeeze(0)
             return F.softmax(logits, dim=-1).numpy()
 
-    def update(self, reward, next_features):
+    def update(self, reward, next_features, action_idx=None):
         f_now = torch.as_tensor(next_features, dtype=torch.float32).unsqueeze(0)
 
-        if self.last_features is None:
+        with self._lock:
+            if self.last_features is None:
+                self.last_features = next_features
+                return 0.0
+
+            f_prev = torch.as_tensor(self.last_features, dtype=torch.float32).unsqueeze(0)
+            f_prev.requires_grad_(True)
+            v_s = self.value_net(f_prev).squeeze(-1)
+
+            with torch.no_grad():
+                v_s_prime = self.value_net(f_now).item()
+
+            td_error = reward + self.gamma * v_s_prime - v_s
+            rpe = td_error.item()
+            self.rpe_history.append(rpe)
+            if len(self.rpe_history) > 100:
+                self.rpe_history.pop(0)
+
+            grad_v = torch.autograd.grad(v_s, self.value_net.parameters(), create_graph=False)
+
+            if not self.eligibility:
+                for i, p in enumerate(self.value_net.parameters()):
+                    self.eligibility[i] = torch.zeros_like(p)
+
+            for i, g in enumerate(grad_v):
+                self.eligibility[i] = self.gamma * self.lmbda * self.eligibility[i] + g.detach()
+
+            delta = td_error.detach()
+            with torch.no_grad():
+                for i, p in enumerate(self.value_net.parameters()):
+                    if i in self.eligibility:
+                        p.add_(self.lr * delta * self.eligibility[i])
+
+            prev_logits = self.actor_net(f_prev).squeeze(0)
+
+            if action_idx is None:
+                action_idx = torch.multinomial(F.softmax(prev_logits.detach(), dim=-1), 1).item()
+
+            log_probs = F.log_softmax(prev_logits, dim=-1)
+            actor_loss = -log_probs[action_idx] * delta.detach()
+            self._actor_optimizer.zero_grad()
+            actor_loss.backward()
+            self._actor_optimizer.step()
+
             self.last_features = next_features
-            return 0.0
-
-        f_prev = torch.as_tensor(self.last_features, dtype=torch.float32).unsqueeze(0)
-        f_prev.requires_grad_(True)
-        v_s = self.value_net(f_prev).squeeze(-1)
-
-        with torch.no_grad():
-            v_s_prime = self.value_net(f_now).item()
-
-        td_error = reward + self.gamma * v_s_prime - v_s
-        rpe = td_error.item()
-        self.rpe_history.append(rpe)
-        if len(self.rpe_history) > 100:
-            self.rpe_history.pop(0)
-
-        grad_v = torch.autograd.grad(v_s, self.value_net.parameters(), create_graph=False)
-
-        if not self.eligibility:
-            for i, p in enumerate(self.value_net.parameters()):
-                self.eligibility[i] = torch.zeros_like(p)
-
-        for i, g in enumerate(grad_v):
-            self.eligibility[i] = self.gamma * self.lmbda * self.eligibility[i] + g.detach()
-
-        delta = td_error.detach()
-        with torch.no_grad():
-            for i, p in enumerate(self.value_net.parameters()):
-                if i in self.eligibility:
-                    p.add_(self.lr * delta * self.eligibility[i])
-
-        prev_logits = self.actor_net(f_prev).squeeze(0)
-        actor_loss = -F.log_softmax(prev_logits, dim=-1).mean() * delta.detach()
-        self._actor_optimizer.zero_grad()
-        actor_loss.backward()
-        self._actor_optimizer.step()
-
-        self.last_features = next_features
-        self._broadcast_rpe(rpe)
-        return rpe
+            return rpe
 
     @staticmethod
     def compute_reward(user_input, user_profile=None, embedder=None):
@@ -151,5 +144,7 @@ class TDCore:
         return max(-1.0, min(1.0, reward))
 
     def reset(self):
-        self.last_features = None
-        self.eligibility = {}
+        with self._lock:
+            self.last_features = None
+            self.eligibility = {}
+            self.rpe_history.clear()

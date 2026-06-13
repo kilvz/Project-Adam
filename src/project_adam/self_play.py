@@ -68,8 +68,10 @@ class SelfPlayLearner:
 
     def _loop(self):
         while self._running.is_set():
-            # Metacog gate: only generate when metacog would choose exploration
-            if self.agent.metacognitive.last_action not in ("EXPLORE", "ASK_FOR_HELP"):
+            conf = self.agent.metacognitive.confidence_history[-1] if self.agent.metacognitive.confidence_history else 0.5
+            unc = 1.0 - conf
+            q = self.agent.sfl_module.q_history[-1] if self.agent.sfl_module.q_history else 0.5
+            if not self.agent.metacognitive.should_explore(conf, unc, q):
                 if not self._run_immediately.is_set():
                     time.sleep(self.interval)
                     continue
@@ -95,9 +97,10 @@ class SelfPlayLearner:
                         action=resp,
                         context="self_play",
                     )
-                    # Compute RPE immediately for consolidation prioritization
-                    baseline = [0.0] * 8
-                    rpe = self.agent.td_core.update(self.reward, baseline)
+                    # Use reward as surrogate RPE for consolidation prioritization.
+                    # Do NOT call td_core.update() — zero-feature poisoning corrupts
+                    # last_features and breaks the next real chat's RPE (B-C1).
+                    rpe = self.reward
                     if self.agent.episodic_memory.episodes:
                         self.agent.episodic_memory.episodes[-1]["rpe"] = rpe
                     self._query_history.append(q)

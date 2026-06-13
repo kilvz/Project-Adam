@@ -56,16 +56,6 @@ class SpatialMemory:
             if inverse and inverse != relation.lower():
                 self._triples.append((entity_b.lower(), inverse, entity_a.lower()))
 
-    def query(self, entity, relation=None):
-        with self._lock:
-            results = []
-            for a, r, b in self._triples:
-                if a == entity.lower() and (relation is None or r == relation.lower()):
-                    results.append((r, b))
-                elif b == entity.lower() and (relation is None or r == relation.lower()):
-                    results.append((r, a))
-            return results
-
     def traverse(self, entity, relation, max_hops=3):
         seen = set()
         frontier = [(entity.lower(), 0)]
@@ -90,6 +80,16 @@ class SpatialMemory:
     def conflicts(self):
         with self._lock:
             return list(self._conflicts)
+
+    def query(self, entity, relation=None):
+        with self._lock:
+            results = []
+            for a, r, b in self._triples:
+                if a == entity.lower() and (relation is None or r == relation.lower()):
+                    results.append((r, b))
+                elif b == entity.lower() and (relation is None or r == relation.lower()):
+                    results.append((r, a))
+            return results
 
     def extract_from_text(self, text):
         rel_pattern = re.compile(

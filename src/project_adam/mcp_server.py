@@ -258,7 +258,7 @@ def adam_consolidate(rpe: float = 1.0) -> dict:
     if not agent.episodic_memory.episodes:
         return {"status": "no_episodes", "episode_count": 0}
     before = len(agent.episodic_memory.episodes)
-    agent.consolidator.merge_episodes(rpe=rpe)
+    agent.consolidator.merge_episodes()
     return {
         "status": "done",
         "episodes_before": before,

@@ -24,9 +24,9 @@ class Skill:
         self.usage_count = 0
         self.last_used_reward = reward
     
-    def update_q(self, rpe, alpha=0.1):
+    def update_q(self, reward, alpha=0.1):
         """Q-learning update: Q ← Q + α(R - Q)"""
-        self.q_value = self.q_value + alpha * (rpe - self.q_value)
+        self.q_value = self.q_value + alpha * (reward - self.q_value)
         self.q_value = max(0.0, min(1.0, self.q_value))
     
     def record_success(self, reward):
@@ -134,19 +134,20 @@ class ProceduralMemory:
             if len(self.skills) > self._max_skills:
                 self._prune_low_value_skills()
     
-    def update_from_rpe(self, rpe):
+    def update_from_rpe(self, reward):
         """
-        Update Q-value of last-used skill based on reward prediction error.
-        This is called after each interaction.
+        Update Q-value of last-used skill based on actual reward.
+        Uses raw reward (not RPE) as the Q-learning target, per
+        architecture.md §3c: Q ← Q + α(R - Q).
         """
         if self._last_skill_id is not None:
             with self._lock:
                 skill = self.skills.get(self._last_skill_id)
                 if skill:
-                    skill.update_q(rpe, alpha=self._alpha)
+                    skill.update_q(reward, alpha=self._alpha)
                     logger.debug(
                         f"[procedural] Updated skill {self._last_skill_id}: "
-                        f"q={skill.q_value:.3f} (rpe={rpe:.3f})"
+                        f"q={skill.q_value:.3f} (reward={reward:.3f})"
                     )
                 self._last_skill_id = None
     
@@ -259,7 +260,17 @@ class ProceduralMemory:
                         best_score = score
                         best_result = skill.action
                         best_is_chunk = False
-            
+
+            # 2b. Try partial keyword overlap (if no exact keyword match)
+            if not best_result:
+                partial = self._find_similar_skills(context_words, threshold=0.3)
+                if partial:
+                    sim_score, partial_skill = partial[0]
+                    score = sim_score * partial_skill.q_value * partial_skill.success_rate
+                    if score > best_score:
+                        best_score = score
+                        best_result = partial_skill.action
+
             # 3. Try semantic similarity transfer (if embedder available)
             if not best_result and self._embedder:
                 try:
