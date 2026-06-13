@@ -15,7 +15,7 @@ import logging
 from .config import (BASE_MODEL, MODEL_0_5B,
                      MODEL_CHAIN, DEVICE, HARDWARE_TIER,
                      get_memory_dir, get_4bit_config,
-                     BACKEND_CONFIG, SELF_PLAY_CONFIG, DIFFMEMORY_CONFIG)
+                     BACKEND_CONFIG, SELF_PLAY_CONFIG, DIFFMEMORY_CONFIG, SOMATIC_CONFIG)
 
 logger = logging.getLogger(__name__)
 from .persona import Persona
@@ -34,6 +34,8 @@ from .consolidator import OfflineConsolidator
 from .selector import ActionSelector
 from .rl_core import TDCore as _TDCore
 from .world_model import WorldModel
+from .somatic import SomaticMarker
+from .efficacy import SelfEfficacyTracker
 
 
 class CognitiveAgent:
@@ -80,7 +82,8 @@ class CognitiveAgent:
             model_dtype = self.model.dtype
         else:
             logger.warning("No local model loaded — using API backend only")
-        self.sensory_encoder = SensoryEncoder(input_dim=384, latent_dim=64, dtype=model_dtype, hardware_tier=ht).to(DEVICE)
+        l2_dim = 16 if ht in ("mid", "high") else 0  # Level 2 predictive coding on mid/high tiers
+        self.sensory_encoder = SensoryEncoder(input_dim=384, latent_dim=64, level2_dim=l2_dim, dtype=model_dtype, hardware_tier=ht).to(DEVICE)
 
         if HARDWARE_TIER in ("mid", "high"):
             from .encoder import VisionEncoder, AudioEncoder
@@ -118,6 +121,11 @@ class CognitiveAgent:
         self.persona._max_phrases = _tier["max_phrases"]
         self.language.persona = self.persona
         self.metacognitive = MetacognitiveController()
+        self.efficacy_tracker = SelfEfficacyTracker(window=20)
+        self.metacognitive.set_efficacy_tracker(self.efficacy_tracker)
+        self.working_memory.pfc_gate_fn = lambda rel: self.metacognitive.compute_gate(
+            self.metacognitive._last_confidence, rel
+        )
 
         self._current_adapter = "base"
         self._adapter_dir = get_memory_dir() / "adapters"
@@ -137,6 +145,16 @@ class CognitiveAgent:
         self.sfl_module = SFLModule(n_features=7).to(DEVICE)
         self.td_core = _TDCore(n_features=7)
 
+        self.somatic_marker = SomaticMarker(
+            input_dim=SOMATIC_CONFIG.get("input_dim", 16),
+            hidden_dim=SOMATIC_CONFIG.get("hidden_dim", 8),
+            lr=SOMATIC_CONFIG.get("lr", 1e-3),
+        )
+        if SOMATIC_CONFIG.get("enabled", True):
+            logger.info("SomaticMarker active (input=%d, hidden=%d)",
+                        self.somatic_marker.net[0].in_features,
+                        self.somatic_marker.net[2].out_features)
+
         self.diffmemory = None
         if DIFFMEMORY_CONFIG.get("enabled"):
             from .memory.diffmemory import DiffMemory
@@ -150,6 +168,8 @@ class CognitiveAgent:
                 momentum_scale=DIFFMEMORY_CONFIG.get("momentum_scale", 0.5),
                 weight_decay=DIFFMEMORY_CONFIG.get("weight_decay", 1e-4),
                 lr=DIFFMEMORY_CONFIG.get("lr", 1e-3),
+                loss_fn=DIFFMEMORY_CONFIG.get("loss_fn", "mse"),
+                gradient_surprise_scale=DIFFMEMORY_CONFIG.get("gradient_surprise_scale", 0.5),
                 device=DEVICE,
             )
             if self._dm_save_path.exists():
@@ -174,6 +194,7 @@ class CognitiveAgent:
             input_dim=384, latent_dim=128, dtype=model_dtype,
             hardware_tier=ht,
         )
+        self._multimodal_store = {"vision": [], "audio": []}
 
         self.action_selector = ActionSelector(
             self.language,
@@ -297,6 +318,7 @@ class CognitiveAgent:
         if is_question and not facts:
             sem_retrieval = self.semantic_memory.retrieve(user_input, 3)
             sem_conf = max([s for _, _, s in sem_retrieval], default=0)
+            self.metacognitive.record_retrieval(sem_conf, bool(sem_retrieval))
             if sem_conf < 0.25:
                 result = self.web_search.search(user_input)
                 if result:
@@ -325,7 +347,8 @@ class CognitiveAgent:
         reward = _TDCore.compute_reward(user_input, self.current_profile, self.episodic_memory.embedder)
 
         td_features, enc_complexity, text_complexity = self._build_td_features(user_input, reward)
-        rpe = self.td_core.update(reward, td_features)
+        ref_point = self.current_profile.get("avg_sentiment", 0.0) if self.current_profile else 0.0
+        rpe = self.td_core.update(reward, td_features, reference_point=ref_point)
 
         if self.episodic_memory.episodes:
             self.episodic_memory.episodes[-1].update({
@@ -354,10 +377,14 @@ class CognitiveAgent:
 
         features = self._build_sfl_features(user_input)
         f_t = torch.as_tensor(features, dtype=torch.float32, device=DEVICE)
-        self.sfl_module.update(f_t, rpe)
+        self.sfl_module.update(f_t, rpe, probability=self.metacognitive._last_confidence)
         q_value = self.sfl_module(f_t).item()
         if self.episodic_memory.episodes:
             self.episodic_memory.episodes[-1]["sfl_q"] = q_value
+
+        sentiment_val = self.current_profile.get("avg_sentiment", 0.0) if self.current_profile else 0.0
+        engagement_val = min(1.0, len(user_input) / 100.0)
+        self.efficacy_tracker.update(rpe, sfl_q=q_value, sentiment=sentiment_val, engagement=engagement_val)
 
         topics = self.semantic_memory.extract_topics(user_input, self.episodic_memory.embedder)
         for sid in list(self.semantic_memory.schemas.keys())[:2]:
@@ -384,7 +411,7 @@ class CognitiveAgent:
 
         confidence, _ = self.metacognitive.estimate_confidence(None)
         talk_reason = self.metacognitive.should_self_talk(confidence, q_value)
-        self_talk = self.language.generate_self_talk(talk_reason, user_input)
+        self_talk = self.language.generate_self_talk(talk_reason, user_input, teacher_fn=self.teacher_generate)
         if self_talk:
             self.working_memory.add("adam", f"[self-talk] {self_talk}")
 
@@ -411,12 +438,29 @@ class CognitiveAgent:
         # Time-pressure: increases with session length to bias toward fast path
         turn_count = len(self.working_memory.turns)
         time_pressure = min(1.0, turn_count / 64.0)
+
+        # Somatic marker prediction for this turn's decision (Rev G)
+        somatic_bias = 0.0
+        if self.current_profile is not None and SOMATIC_CONFIG.get("enabled", True):
+            try:
+                sentiment = self.current_profile.get("avg_sentiment", 0.0)
+                engagement = min(1.0, len(user_input) / 100.0)
+                somatic_features = self.somatic_marker.build_features(
+                    self.current_profile, rpe, sentiment, engagement
+                )
+                somatic_pred, somatic_hidden = self.somatic_marker.forward(somatic_features)
+                self.current_profile["somatic_state"] = somatic_hidden.tolist()
+                somatic_bias = somatic_pred.item()
+            except Exception:
+                logger.debug("somatic marker prediction failed", exc_info=True)
+
         reply, used_search, web_context, meta_action = self.action_selector.select(
             user_input, self.working_memory.get_gated_context(),
             user_profile=self.current_profile,
             sfl_q=q_value, temperature=temperature,
             token_callback=token_callback,
             time_pressure=time_pressure,
+            somatic_bias=somatic_bias,
         )
 
         if meta_action == "REPLAY":
@@ -460,6 +504,22 @@ class CognitiveAgent:
                 self.current_profile["q_history"] = self.current_profile["q_history"][-100:]
                 self.current_profile["reward_history"] = self.current_profile["reward_history"][-100:]
                 self.current_profile["rpe_history"] = self.current_profile["rpe_history"][-100:]
+
+        # Somatic marker online update (post-RPE, per architecture section 4f)
+        if self.current_profile is not None and SOMATIC_CONFIG.get("enabled", True):
+            try:
+                sentiment = self.current_profile.get("avg_sentiment", 0.0)
+                engagement = min(1.0, len(user_input) / 100.0)
+                somatic_features = self.somatic_marker.build_features(
+                    self.current_profile, rpe, sentiment, engagement
+                )
+                somatic_error, pred_before = self.somatic_marker.update(reward, somatic_features)
+                self.current_profile["_last_somatic_error"] = round(somatic_error, 4)
+                self.current_profile["_last_somatic_pred"] = round(pred_before, 4)
+                if self.episodic_memory.episodes:
+                    self.episodic_memory.episodes[-1]["somatic_error"] = round(somatic_error, 4)
+            except Exception:
+                logger.debug("somatic marker update failed", exc_info=True)
 
         if self.current_profile is not None:
             count = self.current_profile.get("interaction_count", 0)
@@ -551,9 +611,10 @@ class CognitiveAgent:
         examples = []
         for ep in episodes[-max_examples:]:
             text = ep.get("text", "")
-            if not text or len(text) < 5:
+            action = ep.get("action", "")
+            if not text or not action or len(text) < 5 or len(action) < 2:
                 continue
-            text = f"<|im_start|>user\n{text}<|im_end|>\n<|im_start|>assistant\nI see.<|im_end|>"
+            text = f"<|im_start|>user\n{text}<|im_end|>\n<|im_start|>assistant\n{action}<|im_end|>"
             examples.append(text)
         return examples
 
@@ -595,6 +656,82 @@ class CognitiveAgent:
         self.model.eval()
         if total_loss > 0:
             self._save_adapter()
+
+    def process_visual_data(self, data, modality="vision"):
+        """Process visual input through VisionEncoder and store latent.
+
+        Args:
+            data: np.ndarray of shape (2048,) — pre-extracted visual features.
+            modality: "vision" for VisionEncoder route.
+
+        Returns:
+            dict with latent_z, loss, sparsity, complexity.
+        """
+        if self.vision_encoder is None:
+            return {"error": "vision encoder not available (low hardware tier)"}
+        x_t = torch.as_tensor(data, dtype=torch.float32, device=DEVICE)
+        if x_t.dim() == 1:
+            x_t = x_t.unsqueeze(0)
+        x_t = x_t.to(dtype=next(self.vision_encoder.parameters()).dtype)
+        self.vision_encoder.train()
+        loss, z = self.vision_encoder.train_step(x_t, rpe=0.5)
+        self.vision_encoder.eval()
+        sparsity = float((torch.abs(z) < 0.01).float().mean())
+        complexity = float(self.sensory_encoder.compute_complexity(x_t)
+                           if hasattr(self, 'sensory_encoder') and x_t.shape[-1] == self.sensory_encoder.encoder[0].in_features
+                           else 0.0)
+        result = {
+            "latent_z": z[0].tolist(),
+            "loss": round(loss, 4),
+            "sparsity": round(sparsity, 4),
+            "complexity": round(complexity, 4),
+        }
+        self._multimodal_store["vision"].append(result)
+        if len(self._multimodal_store["vision"]) > 50:
+            self._multimodal_store["vision"] = self._multimodal_store["vision"][-50:]
+        if self.current_profile is not None:
+            self.current_profile["last_vision_z"] = result["latent_z"][:5]
+            self.current_profile["last_vision_loss"] = result["loss"]
+        self.working_memory.add("adam", f"[vision-encoded] loss={result['loss']} sparsity={result['sparsity']}")
+        return result
+
+    def process_audio_data(self, data, modality="audio"):
+        """Process audio input through AudioEncoder and store latent.
+
+        Args:
+            data: np.ndarray of shape (1024,) — pre-extracted audio features.
+            modality: "audio" for AudioEncoder route.
+
+        Returns:
+            dict with latent_z, loss, sparsity, complexity.
+        """
+        if self.audio_encoder is None:
+            return {"error": "audio encoder not available (low hardware tier)"}
+        x_t = torch.as_tensor(data, dtype=torch.float32, device=DEVICE)
+        if x_t.dim() == 1:
+            x_t = x_t.unsqueeze(0)
+        x_t = x_t.to(dtype=next(self.audio_encoder.parameters()).dtype)
+        self.audio_encoder.train()
+        loss, z = self.audio_encoder.train_step(x_t, rpe=0.5)
+        self.audio_encoder.eval()
+        sparsity = float((torch.abs(z) < 0.01).float().mean())
+        complexity = float(self.sensory_encoder.compute_complexity(x_t)
+                           if hasattr(self, 'sensory_encoder') and x_t.shape[-1] == self.sensory_encoder.encoder[0].in_features
+                           else 0.0)
+        result = {
+            "latent_z": z[0].tolist(),
+            "loss": round(loss, 4),
+            "sparsity": round(sparsity, 4),
+            "complexity": round(complexity, 4),
+        }
+        self._multimodal_store["audio"].append(result)
+        if len(self._multimodal_store["audio"]) > 50:
+            self._multimodal_store["audio"] = self._multimodal_store["audio"][-50:]
+        if self.current_profile is not None:
+            self.current_profile["last_audio_z"] = result["latent_z"][:5]
+            self.current_profile["last_audio_loss"] = result["loss"]
+        self.working_memory.add("adam", f"[audio-encoded] loss={result['loss']} sparsity={result['sparsity']}")
+        return result
 
     def _save_adapter(self, name=None):
         if self.model is None:

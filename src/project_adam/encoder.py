@@ -57,10 +57,19 @@ class _EncoderBase(nn.Module):
         return z, recon_loss + self.beta * kl_loss + sparsity_loss
 
     def compute_loss(self, x, rpe=0.0):
+        """Compute efficient coding objective (architecture.md §4b).
+
+        L_total = L_task + λ · Complexity(z)
+
+        Where:
+          Complexity(z) ≈ recon_loss + β·KL(q||p)  (MI upper bound)
+          L_task = -E[reward]  (task performance, approximated via RPE)
+          λ = sparsity_weight  (implicit in VAE loss)
+        """
         z, vae_loss_val = self.forward(x)
-        complexity = vae_loss_val
+        complexity = vae_loss_val  # recon_loss + β·KL + sparsity — bounds I(X;Z)
         task_weight = 1.0 if self.hardware_tier in ("mid", "high") else 0.1
-        task_loss = -rpe * task_weight
+        task_loss = -rpe * task_weight  # negative RPE → maximize expected reward
         return complexity + task_loss, z
 
     def train_step(self, x, rpe=0.0):
@@ -72,35 +81,175 @@ class _EncoderBase(nn.Module):
 
 
 class VisionEncoder(_EncoderBase):
+    """Vision modality VAE encoder. Level 1 stub for future multi-modal."""
+
     def __init__(self, input_dim=2048, latent_dim=128, dtype=torch.float32,
                  hardware_tier="low"):
         super().__init__(input_dim, 512, latent_dim, dtype, hardware_tier)
 
 
 class AudioEncoder(_EncoderBase):
+    """Audio modality VAE encoder. Level 1 stub for future multi-modal."""
+
     def __init__(self, input_dim=1024, latent_dim=64, dtype=torch.float32,
                  hardware_tier="low"):
         super().__init__(input_dim, 256, latent_dim, dtype, hardware_tier)
 
 
 class TextEncoder(_EncoderBase):
+    """Text modality VAE encoder. Level 1 for stacked hierarchy."""
+
     def __init__(self, input_dim=768, latent_dim=128, dtype=torch.float32,
                  hardware_tier="low"):
         super().__init__(input_dim, 256, latent_dim, dtype, hardware_tier)
 
 
+class Level2Encoder(nn.Module):
+    """Level 2 of the predictive-coding VAE hierarchy (architecture.md §1, Rev L).
+
+    Encodes Level 1's latent (level1_dim) into a lower-dimensional code (latent_dim).
+    Its decoder predicts the top-down prior for Level 1's latent, replacing the
+    static learned prior with a context-dependent, inferred prior.
+    Precision (inverse variance) from Level 2 weights Level 1's prediction errors.
+
+    Architecture:
+        Encoder:    level1_dim → hidden → latent_dim*2  (mu, logvar)
+        Decoder:    latent_dim → hidden → level1_dim*2   (top-down mu, top-down logvar)
+        KL:         q(z2|z1) || N(prior2_mu, prior2_logvar)
+
+    When stacked, Level 1's KL uses the top-down predicted prior:
+        KL(q(z1|x) || p(z1|z2))  instead of  KL(q(z1|x) || N(prior1_mu, prior1_logvar))
+    """
+
+    def __init__(self, level1_dim, latent_dim, hidden_dim=64, dtype=torch.float32):
+        super().__init__()
+        self.level1_dim = level1_dim
+        self.latent_dim = latent_dim
+
+        self.encoder = nn.Sequential(
+            nn.Linear(level1_dim, hidden_dim, dtype=dtype),
+            nn.ReLU(),
+            nn.Linear(hidden_dim, latent_dim * 2, dtype=dtype),
+        )
+        self.decoder = nn.Sequential(
+            nn.Linear(latent_dim, hidden_dim, dtype=dtype),
+            nn.ReLU(),
+            nn.Linear(hidden_dim, level1_dim * 2, dtype=dtype),
+        )
+        self.prior_mu = nn.Parameter(torch.zeros(1, latent_dim, dtype=dtype))
+        self.prior_logvar = nn.Parameter(torch.zeros(1, latent_dim, dtype=dtype))
+
+    def forward(self, z1):
+        """Forward: Level 1 latent → Level 2 posterior + top-down prior.
+
+        Args:
+            z1: Level 1 posterior samples, shape (batch, level1_dim)
+
+        Returns:
+            z2:      Level 2 posterior samples, shape (batch, latent_dim)
+            mu2:     Level 2 posterior mean
+            logvar2: Level 2 posterior log-variance
+            topdown_mu:     Top-down predicted prior mean for Level 1
+            topdown_logvar: Top-down predicted prior log-variance for Level 1
+            kl2:     KL divergence q(z2|z1) || p(z2)
+            precision2: Precision = exp(-logvar2), shape (batch, latent_dim)
+        """
+        mu_logvar = self.encoder(z1)
+        mu2, logvar2 = mu_logvar.chunk(2, dim=-1)
+        std2 = torch.exp(0.5 * logvar2)
+        eps = torch.randn_like(std2)
+        z2 = mu2 + eps * std2
+
+        topdown = self.decoder(z2)
+        topdown_mu, topdown_logvar = topdown.chunk(2, dim=-1)
+
+        # KL(q(z2|z1) || p(z2)) with learned prior
+        p_mu = self.prior_mu
+        p_logvar = self.prior_logvar
+        q_var = torch.exp(logvar2)
+        p_var = torch.exp(p_logvar)
+        kl2 = 0.5 * (q_var / p_var + (mu2 - p_mu).pow(2) / p_var - 1 + p_logvar - logvar2)
+        kl2 = kl2.sum(dim=-1).mean()
+
+        # Precision = 1 / variance — higher precision = more confident top-down
+        precision2 = torch.exp(-logvar2)
+
+        return z2, mu2, logvar2, topdown_mu, topdown_logvar, kl2, precision2
+
+
 class SensoryEncoder(_EncoderBase):
-    """Text modality encoder. Inherits VAE logic from _EncoderBase."""
+    """Text modality encoder with optional Level 2 predictive-coding hierarchy.
+
+    When level2_dim > 0, creates a Level2Encoder that compresses Level 1's
+    128-dim latent into a lower-dimensional code. Level 2's decoder predicts
+    the top-down prior for Level 1, implementing the perception-as-inference
+    loop (architecture.md §1, Rev L).
+    """
 
     def __init__(self, input_dim=896, latent_dim=128, beta=0.001, dtype=torch.float32,
-                 hardware_tier="low"):
+                 hardware_tier="low", level2_dim=0):
         super().__init__(input_dim, 256, latent_dim, dtype, hardware_tier,
                          beta=beta, sparsity_weight=1e-3)
+        self.level2 = None
+        if level2_dim > 0:
+            self.level2 = Level2Encoder(
+                level1_dim=latent_dim,
+                latent_dim=level2_dim,
+                hidden_dim=max(32, level2_dim * 2),
+                dtype=dtype,
+            )
+        self.optimizer = torch.optim.Adam(self.parameters(), lr=1e-4)
+
+    def forward(self, x):
+        if self.level2 is None:
+            return super().forward(x)
+
+        mu_logvar = self.encoder(x)
+        mu1, logvar1 = mu_logvar.chunk(2, dim=-1)
+        std1 = torch.exp(0.5 * logvar1)
+        eps1 = torch.randn_like(std1)
+        z1 = mu1 + eps1 * std1
+        z1 = self._topk_sparse(z1)
+
+        z2, mu2, logvar2, topdown_mu, topdown_logvar, kl2, precision2 = self.level2(z1)
+
+        # KL(q(z1|x) || p(z1|z2)) — Level 2's top-down replaces static prior
+        q_var = torch.exp(logvar1)
+        p_var = torch.exp(topdown_logvar)
+        kl1 = 0.5 * (q_var / p_var + (mu1 - topdown_mu).pow(2) / p_var - 1 + topdown_logvar - logvar1)
+        kl1 = kl1.sum(dim=-1).mean()
+
+        # Precision-weighted reconstruction: confident top-down → tighter constraint
+        avg_precision = precision2.mean()
+        x_recon = self.decoder(z1)
+        recon_loss = F.mse_loss(x_recon, x.detach()) * avg_precision
+
+        sparsity_loss = self.sparsity_weight * torch.abs(z1).mean()
+        total = recon_loss + self.beta * (kl1 + kl2) + sparsity_loss
+
+        return z1, total
 
     def compute_complexity(self, x):
-        _, mu_logvar = self.encoder(x).chunk(2, dim=-1)
-        mu, logvar = mu_logvar.chunk(2, dim=-1)
-        return self._kl_with_learned_prior(mu, logvar)
+        if self.level2 is None:
+            _, mu_logvar = self.encoder(x).chunk(2, dim=-1)
+            mu, logvar = mu_logvar.chunk(2, dim=-1)
+            return self._kl_with_learned_prior(mu, logvar)
+
+        mu_logvar = self.encoder(x)
+        mu1, logvar1 = mu_logvar.chunk(2, dim=-1)
+        std1 = torch.exp(0.5 * logvar1)
+        eps1 = torch.randn_like(std1)
+        z1 = mu1 + eps1 * std1
+        z1 = self._topk_sparse(z1)
+
+        z2, mu2, logvar2, topdown_mu, topdown_logvar, kl2, precision2 = self.level2(z1)
+
+        q_var = torch.exp(logvar1)
+        p_var = torch.exp(topdown_logvar)
+        kl1 = 0.5 * (q_var / p_var + (mu1 - topdown_mu).pow(2) / p_var - 1 + topdown_logvar - logvar1)
+        kl1 = kl1.sum(dim=-1).mean()
+
+        return kl1 + kl2
 
     def vae_loss(self, x, rpe_scale=1.0):
         loss, z = self.train_step(x, rpe_scale)

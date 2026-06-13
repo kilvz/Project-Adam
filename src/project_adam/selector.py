@@ -1,4 +1,19 @@
+import math
 import re
+import numpy as np
+import torch
+from .config import get_prompt_budget
+
+
+_POLICY_EMBEDDINGS = {
+    "EXPLORE": torch.tensor([1.0, 0.0, 0.0, 0.0, 0.0]),
+    "REPLAY": torch.tensor([0.0, 1.0, 0.0, 0.0, 0.0]),
+    "ASK_FOR_HELP": torch.tensor([0.0, 0.0, 1.0, 0.0, 0.0]),
+    "STOP_AND_THINK": torch.tensor([0.0, 0.0, 0.0, 1.0, 0.0]),
+    "SWITCH_STRATEGY": torch.tensor([0.0, 0.0, 0.0, 0.0, 1.0]),
+}
+
+_CANONICAL_ACTIONS = ("EXPLORE", "REPLAY", "ASK_FOR_HELP", "STOP_AND_THINK", "SWITCH_STRATEGY")
 
 
 _INTENT_PATTERNS = [
@@ -48,6 +63,7 @@ class ActionSelector:
         self._last_fast_idx = None
         for intent, responses in _RESPONSES.items():
             self._fast_q[intent] = [0.5] * max(len(responses), 1)
+        self._prior_anchor = None  # Anchoring heuristic (Rev F): prior state vector
 
     def _classify_intent(self, user_input):
         for name, pattern in _INTENT_PATTERNS:
@@ -68,7 +84,10 @@ class ActionSelector:
             return close, intent, 0
         if not responses:
             return None, None, None
+        # Anchoring heuristic (Rev F): bias fast path toward prior intent
         idx = max(range(len(qs)), key=lambda i: qs[i])
+        if self._last_fast_intent == intent and self._last_fast_idx is not None:
+            idx = self._last_fast_idx
         return responses[idx], intent, idx
 
     def record_fast_outcome(self, rpe):
@@ -79,6 +98,38 @@ class ActionSelector:
             qs[idx] = max(0.0, min(1.0, qs[idx]))
             self._last_fast_intent = None
             self._last_fast_idx = None
+
+    def _availability_bias(self, user_input):
+        """Availability heuristic (Rev F): recency-weighted episode sampling.
+
+        If recent high-reward episodes semantically match the current input,
+        boost trajectory score (successful past experiences are 'available').
+        """
+        if self.episodic is None or self.episodic.embedder is None:
+            return None
+        try:
+            n_recent = min(20, len(self.episodic.episodes))
+            if n_recent < 3:
+                return None
+            recent = self.episodic.episodes[-n_recent:]
+            recent_texts = [e.get("text", "") for e in recent if e.get("text")]
+            if not recent_texts:
+                return None
+            input_emb = self.episodic.embedder.encode([user_input])[0]
+            episode_embs = self.episodic.embedder.encode(recent_texts)
+            sims = episode_embs @ input_emb / (
+                np.linalg.norm(episode_embs, axis=1) * np.linalg.norm(input_emb) + 1e-8
+            )
+            weights = np.exp(np.linspace(-2.0, 0.0, len(sims)))
+            weighted_sim = float(np.sum(sims * weights) / np.sum(weights))
+            if weighted_sim > 0.6:
+                avg_reward = np.mean([
+                    e.get("reward", 0.5) for e in recent
+                ])
+                return {"similarity": weighted_sim, "avg_reward": float(avg_reward)}
+            return None
+        except Exception:
+            return None
 
     def _simulate_trajectories(self, user_input):
         if self.world_model is None:
@@ -111,11 +162,55 @@ class ActionSelector:
         avg_uncertainty = sum(uncertainties) / len(uncertainties)
         return {"score": avg_score, "uncertainty": avg_uncertainty, "n": len(scores)}
 
-    def _tree_search(self, user_input, depth=3, simulations=5):
-        """Monte Carlo tree search through world model states.
+    # ── MCTS with UCB (Rev M) ──────────────────────────────────────
 
-        Expands a search tree by sampling entity states from the world model
-        and simulating rollouts to estimate trajectory values.
+    class _MCTSNode:
+        """Node in the Monte Carlo search tree with UCB statistics."""
+        __slots__ = ("entity", "parent", "children", "visits", "value", "uncertainty")
+
+        def __init__(self, entity, parent=None):
+            self.entity = entity
+            self.parent = parent
+            self.children = {}  # entity(str) -> _MCTSNode
+            self.visits = 0
+            self.value = 0.0
+            self.uncertainty = 0.0
+
+        def ucb1(self, exploration_constant=1.41):
+            """Upper Confidence Bound 1 score for child selection."""
+            if self.visits == 0:
+                return float('inf')
+            exploitation = self.value / self.visits
+            exploration = exploration_constant * (math.log(self.parent.visits) / self.visits) ** 0.5 if self.parent else 0.0
+            return exploitation + exploration
+
+        def best_child(self, exploration_constant=1.41):
+            """Select child with highest UCB1 score."""
+            if not self.children:
+                return None
+            return max(self.children.values(), key=lambda c: c.ucb1(exploration_constant))
+
+        def best_entity(self):
+            """Get the entity with the highest average value across all children."""
+            if not self.children:
+                return self.entity
+            return max(self.children.values(), key=lambda c: c.value / max(c.visits, 1)).entity
+
+    def _tree_search(self, user_input, depth=3, simulations=10):
+        """Full MCTS with UCB1 selection, expansion, and backpropagation.
+
+        Builds a search tree over entities from the user input, using the
+        world model for transition dynamics. UCB1 balances exploration vs
+        exploitation during tree traversal. Backpropagation updates visit
+        counts and values up the tree.
+
+        Args:
+            user_input: The user's text to extract entities from.
+            depth: Maximum tree depth.
+            simulations: Number of MCTS simulations to run.
+
+        Returns:
+            Dict with best/worst entity, score, uncertainty, spread, or None.
         """
         if self.world_model is None:
             return None
@@ -123,48 +218,105 @@ class ActionSelector:
         if not entities:
             return None
 
-        import random
-        node_values = {}
-        total_value = 0.0
-        total_uncertainty = 0.0
-        visited = set()
+        entities_lower = list(set(e.lower() for e in entities))
+        if not entities_lower:
+            return None
 
-        for _ in range(simulations):
-            path_value = 0.0
-            selected = random.sample(entities, min(len(entities), depth))
-            for e in selected:
-                e_lower = e.lower()
-                if e_lower in visited:
-                    continue
-                visited.add(e_lower)
-                current = self.world_model.query(e_lower, "sentiment")
+        # Root node represents the initial state (no entity)
+        root = self._MCTSNode("__root__")
+        exploration_constant = 1.41  # sqrt(2) standard UCB constant
+
+        for sim in range(simulations):
+            node = root
+            path = [node]
+            sim_depth = 0
+
+            # 1. SELECTION: traverse tree using UCB1 until leaf or max depth
+            while node.children and sim_depth < depth:
+                if len(node.children) < len(entities_lower):
+                    # Not all entities expanded yet — stop to expand
+                    break
+                child = node.best_child(exploration_constant)
+                if child is None:
+                    break
+                node = child
+                path.append(node)
+                sim_depth += 1
+
+            # 2. EXPANSION: add a new child for an unvisited entity
+            if sim_depth < depth:
+                visited_entities = set(n.entity for n in path if n.entity != "__root__")
+                unvisited = [e for e in entities_lower if e not in visited_entities]
+                if unvisited:
+                    new_entity = unvisited[sim % len(unvisited)]  # round-robin across sims
+                    child = self._MCTSNode(new_entity, parent=node)
+                    node.children[new_entity] = child
+                    node = child
+                    path.append(node)
+                    sim_depth += 1
+
+            # 3. SIMULATION (rollout): sample trajectories for the leaf entity
+            rollout_value = 0.0
+            rollout_uncertainty = 0.0
+            rollout_count = 0
+
+            for _ in range(3):  # 3 rollouts per leaf
+                current = self.world_model.query(node.entity, "sentiment")
                 if not current:
                     continue
-                pred = self.world_model.predict_transition(e_lower, "sentiment")
+                # Predict transition from current state
+                pred = self.world_model.predict_transition(node.entity, "sentiment")
                 if pred is not None:
                     mean_delta, delta_uncertainty = pred
                     rollout_val = mean_delta - delta_uncertainty * 0.5
-                    node_values[e_lower] = rollout_val
-                    path_value += rollout_val
-                    total_uncertainty += delta_uncertainty
-                sim_val = self.world_model.simulate(e_lower, "sentiment", 0.0)
+                    rollout_value += rollout_val
+                    rollout_uncertainty += delta_uncertainty
+                    rollout_count += 1
+                sim_val = self.world_model.simulate(node.entity, "sentiment", 0.0)
                 if sim_val != 0.0:
-                    node_values[e_lower] = node_values.get(e_lower, 0) + sim_val * 0.1
-            total_value += path_value / max(len(selected), 1)
+                    rollout_value += sim_val * 0.1
+                    rollout_count += 1
 
-        if not node_values:
+            if rollout_count == 0:
+                continue
+
+            avg_rollout_value = rollout_value / rollout_count
+            avg_rollout_uncertainty = rollout_uncertainty / rollout_count
+
+            # 4. BACKPROPAGATION: update all nodes along the path
+            for n in reversed(path):
+                n.visits += 1
+                n.value += avg_rollout_value
+                n.uncertainty += avg_rollout_uncertainty
+
+        # Collect statistics from all leaf nodes
+        if not root.children:
             return None
 
-        avg_value = total_value / simulations
-        avg_uncertainty = total_uncertainty / max(len(visited), 1)
-        best_entity = max(node_values, key=node_values.get)
-        worst_entity = min(node_values, key=node_values.get)
+        total_value = sum(c.value for c in root.children.values())
+        total_visits = sum(c.visits for c in root.children.values())
+        total_uncertainty = sum(c.uncertainty for c in root.children.values())
+        n_nodes = len(root.children)
+
+        if total_visits == 0:
+            return None
+
+        avg_value = total_value / total_visits
+        avg_uncertainty = total_uncertainty / max(n_nodes, 1)
+
+        best_ent = max(root.children.values(), key=lambda c: c.value / max(c.visits, 1)).entity
+        worst_ent = min(root.children.values(), key=lambda c: c.value / max(c.visits, 1)).entity
+        best_val = root.children[best_ent].value / max(root.children[best_ent].visits, 1)
+        worst_val = root.children[worst_ent].value / max(root.children[worst_ent].visits, 1)
+
         return {
-            "best": best_entity,
-            "worst": worst_entity,
+            "best": best_ent,
+            "worst": worst_ent,
             "score": round(avg_value, 3),
             "uncertainty": round(avg_uncertainty, 3),
-            "spread": round(node_values.get(best_entity, 0) - node_values.get(worst_entity, 0), 3),
+            "spread": round(best_val - worst_val, 3),
+            "nodes_explored": n_nodes,
+            "total_simulations": simulations,
         }
 
     def _consult_world_model(self, user_input):
@@ -190,9 +342,84 @@ class ActionSelector:
             parts.append(f"Causal: {edges_str}")
         return "\n".join(parts) if parts else None
 
+    def _build_state_vector(self, user_profile, confidence, uncertainty, sfl_q):
+        """Build a 7-dim state vector for the EFE outcome predictor."""
+        sentiment = user_profile.get("avg_sentiment", 0.0) if user_profile else 0.0
+        engagement = min(1.0, 0.5)  # placeholder — caller can override
+        interaction_norm = min(1.0, user_profile.get("interaction_count", 0) / 100.0) if user_profile else 0.0
+        c = confidence if confidence is not None else 0.5
+        u = uncertainty if uncertainty is not None else 0.5
+        q = sfl_q if sfl_q is not None else 0.5
+        return torch.tensor([sentiment, engagement, interaction_norm, q, c, u, 0.0])
+
+    def _efe_select_action(self, state_vector, meta_action=None):
+        """Use EFE to select the best metacognitive action.
+
+        Applies anchoring heuristic (Rev F): biases toward actions similar
+        to the prior state anchor (status-quo bias).
+        Returns:
+            (best_action, g_values) tuple, or (meta_action, None) if predictor not ready.
+        """
+        if self.world_model is None:
+            return meta_action or "proceed", None
+        if not hasattr(self.world_model, '_outcome_predictor') or self.world_model._outcome_predictor is None:
+            return meta_action or "proceed", None
+
+        try:
+            policies = torch.stack([_POLICY_EMBEDDINGS[a] for a in _CANONICAL_ACTIONS])
+            prior_mean = state_vector[0]
+            g_vals, means, logvars = self.world_model.efe(
+                state_vector, policies, prior_mean=prior_mean, prior_logvar=0.0,
+            )
+
+            # Anchoring heuristic (Rev F): bias toward prior state anchor
+            if self._prior_anchor is not None and means is not None:
+                anchor = self._prior_anchor.to(means.device)
+                sims = torch.cosine_similarity(means.unsqueeze(-1), anchor.unsqueeze(0).unsqueeze(-1), dim=0)
+                anchor_bonus = 0.05 * sims  # small bonus (lower EFE) for anchor-similar outcomes
+                g_vals = g_vals - anchor_bonus
+
+            best_idx = torch.argmin(g_vals).item()
+            best_action = _CANONICAL_ACTIONS[best_idx]
+            if meta_action is not None and meta_action in _CANONICAL_ACTIONS:
+                meta_idx = _CANONICAL_ACTIONS.index(meta_action)
+                if g_vals[best_idx] < g_vals[meta_idx] - 0.1:
+                    return best_action, g_vals
+            return best_action, g_vals
+        except Exception:
+            return meta_action or "proceed", None
+
+    def _build_instruction(self, meta_action, confidence, traj_score,
+                            wm_state, somatic_bias, time_pressure):
+        parts = []
+        directive_map = {
+            "ASK_FOR_HELP": "Ask a question to understand more.",
+            "EXPLORE": "Explore this topic with curiosity.",
+            "REPLAY": "Draw from past experience.",
+            "STOP_AND_THINK": "Pause and reflect before responding.",
+            "SWITCH_STRATEGY": "Try a different approach.",
+            "proceed": "Respond in character.",
+        }
+        parts.append(directive_map.get(meta_action, "Respond in character."))
+        if confidence is not None:
+            if confidence < 0.4:
+                parts.append("You are uncertain so be humble.")
+            elif confidence > 0.8:
+                parts.append("Be confident.")
+        if traj_score is not None and traj_score < -0.1:
+            parts.append("Proceed with caution.")
+        if somatic_bias is not None and abs(somatic_bias) > 0.3:
+            parts.append("Trust your gut." if somatic_bias > 0 else "Something feels off.")
+        if time_pressure is not None and time_pressure > 0.5:
+            parts.append("Be concise.")
+        if wm_state and isinstance(wm_state, str) and len(wm_state) > 3:
+            parts.append(f"Context: {wm_state[:100]}")
+        return " ".join(parts)
+
     def _slow_path(self, user_input, context=None, user_profile=None,
                    sfl_q=None, temperature=0.7, token_callback=None,
-                   confidence=None, uncertainty=None):
+                   confidence=None, uncertainty=None, prompt_budget=None,
+                   somatic_bias=0.0, time_pressure=0.0):
         if self.td_core is not None:
             features = [0.5, 0.5, sfl_q if sfl_q else 0.5, 0.0, 0.0, 0.0, 0.0]
             policy_probs = self.td_core.get_policy(features)
@@ -205,7 +432,22 @@ class ActionSelector:
             confidence if confidence is not None else 0.5,
             uncertainty, sfl_q,
         )
-        self._last_meta_action = meta_action
+
+        # EFE-based policy refinement (architecture Rev M)
+        state_vector = self._build_state_vector(user_profile, confidence, uncertainty, sfl_q)
+        efe_action, g_vals = self._efe_select_action(state_vector, meta_action=meta_action)
+        if efe_action != meta_action:
+            self._last_meta_action = efe_action
+            meta_action = efe_action
+        else:
+            self._last_meta_action = meta_action
+        # Update anchoring heuristic: prior state = current state vector
+        self._prior_anchor = state_vector.detach().clone()
+
+        # Record outcome for predictor training (will be updated after reward received)
+        if g_vals is not None and meta_action in _POLICY_EMBEDDINGS:
+            chosen_policy = _POLICY_EMBEDDINGS[meta_action]
+            self.world_model.record_outcome(state_vector, chosen_policy, 0.0)  # placeholder
 
         traj_data = self._simulate_trajectories(user_input)
         if traj_data is not None:
@@ -214,6 +456,17 @@ class ActionSelector:
         else:
             traj_score = None
             traj_uncertainty = None
+
+        # Availability heuristic (Rev F): recency-weighted bias from past episodes
+        avail = self._availability_bias(user_input)
+        if avail is not None:
+            avail_bonus = avail["avg_reward"] * 0.1
+            if traj_score is not None:
+                traj_score = traj_score + avail_bonus
+                traj_uncertainty = max(0.0, (traj_uncertainty or 0.5) - avail["similarity"] * 0.05)
+            else:
+                traj_score = avail_bonus
+                traj_uncertainty = 0.5 - avail["similarity"] * 0.05
 
         tree_data = self._tree_search(user_input)
         if tree_data is not None:
@@ -236,56 +489,44 @@ class ActionSelector:
 
         wm_state = self._consult_world_model(user_input)
 
-        messages = [{"role": "user", "content": user_input}]
-
-        # Inject world model state into context (HW2)
-        if wm_state:
-            messages.insert(0, {"role": "system", "content": f"Situation: {wm_state}"})
-            if meta_action == "proceed":
-                meta_action = "EXPLORE"
-                self._last_meta_action = "EXPLORE"
+        instruction = self._build_instruction(
+            meta_action, confidence, traj_score, wm_state,
+            somatic_bias, time_pressure,
+        )
 
         if traj_score is not None:
             temperature = max(0.3, min(0.9, temperature + traj_score * 0.1 + (traj_uncertainty or 0) * 0.05))
-        if self.spatial is not None:
-            entities_in = re.findall(r'\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\b', user_input)
-            spatial_rel_text = ""
-            for ent in entities_in[:3]:
-                rels = self.spatial.query(ent)
-                if rels:
-                    spatial_rel_text += f" {ent}: " + ", ".join(f"{r} {b}" for r, b in rels[:3])
-                traversed = self.spatial.traverse(ent, "inside", max_hops=2)
-                if traversed:
-                    spatial_rel_text += f" {ent} cont: " + ", ".join(f"{r}->{b}" for r, b, d in traversed[:3])
-            conflicts = self.spatial.conflicts()
-            if conflicts:
-                spatial_rel_text += " [conflict] " + ", ".join(
-                    f"{a}/{r}/{b}" for a, r, b, _ in conflicts[:2]
-                )
-            if spatial_rel_text:
-                messages.insert(0, {"role": "system", "content": f"Spatial: {spatial_rel_text}"})
+
+        messages = [{"role": "user", "content": user_input}]
         reply, used_search, web_context = self.language.generate(
             messages, meta_action=meta_action,
             temperature=temperature,
             user_profile=user_profile,
             memory_context=context,
-            confidence=confidence,
-            uncertainty=uncertainty,
+            instruction=instruction,
             token_callback=token_callback,
+            prompt_budget=prompt_budget,
         )
         return reply, used_search, web_context, meta_action
 
     def select(self, user_input, context, user_profile=None,
                sfl_q=None, temperature=0.7, token_callback=None,
-               time_pressure=0.0):
+               time_pressure=0.0, somatic_bias=0.0):
         if not isinstance(user_input, str) or not user_input.strip():
             return "", False, None, "proceed"
 
         confidence, uncertainty = self.metacognitive.estimate_confidence(None)
 
-        # Time-pressure: reduce fast-path thresholds under time pressure
-        fp_conf_thresh = 0.7 - time_pressure * 0.3
-        fp_uncert_thresh = 0.4 + time_pressure * 0.3
+        # Somatic bias (Rev G): graded sigmoid alpha = sigma((0.5 - confidence) * 10)
+        # modulates fast path decision — more uncertainty -> stronger gut feel
+        import math
+        alpha = 1.0 / (1.0 + math.exp(-(0.5 - confidence) * 10.0))
+        # Fast path threshold: confidence must exceed threshold + somatic modulation
+        # Positive somatic_bias (good gut feel) -> more likely fast path
+        # Negative somatic_bias (bad gut feel) -> less likely fast path
+        somatic_modulation = alpha * somatic_bias * 0.2
+        fp_conf_thresh = 0.7 - time_pressure * 0.3 - somatic_modulation
+        fp_uncert_thresh = 0.4 + time_pressure * 0.3 + somatic_modulation
         if confidence >= fp_conf_thresh and uncertainty < fp_uncert_thresh and len(user_input) < 50:
             reply, intent, idx = self._fast_path(user_input)
             if reply is not None:
@@ -296,7 +537,10 @@ class ActionSelector:
                         token_callback(tok)
                 return reply, False, None, "proceed"
 
+        prompt_budget = get_prompt_budget(self.language.model_name)
         return self._slow_path(user_input, context=context, user_profile=user_profile,
                                 sfl_q=sfl_q, temperature=temperature,
                                 confidence=confidence, uncertainty=uncertainty,
-                                token_callback=token_callback)
+                                token_callback=token_callback,
+                                prompt_budget=prompt_budget,
+                                somatic_bias=somatic_bias, time_pressure=time_pressure)

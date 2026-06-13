@@ -160,3 +160,58 @@ class TestMemory:
             resp = client.get("/memory/semantic", params={"query": "x", "k": 1})
         assert resp.status_code == 200
         mock_agent.semantic_memory.retrieve.assert_called_with("x", k=1)
+
+
+class TestPersonaV1Endpoints:
+    def test_list_personas(self, mock_agent):
+        mock_agent.persona_manager.list_personas.return_value = ["adam", "socrates"]
+        with TestClient(app) as client:
+            resp = client.get("/v1/personas")
+        assert resp.status_code == 200
+        assert resp.json()["personas"] == ["adam", "socrates"]
+
+    def test_get_persona(self, mock_agent):
+        mock_agent.persona_manager.get_persona_info.return_value = {"name": "adam", "size": "medium"}
+        with TestClient(app) as client:
+            resp = client.get("/v1/personas/adam")
+        assert resp.status_code == 200
+        assert resp.json()["name"] == "adam"
+
+    def test_switch_persona(self, mock_agent):
+        mock_agent.switch_persona.return_value = {"status": "switched"}
+        with TestClient(app) as client:
+            resp = client.post("/v1/personas/socrates/switch")
+        assert resp.status_code == 200
+
+    def test_generate_persona(self, mock_agent):
+        mock_agent.persona_manager.generate_persona.return_value = "/path/to/persona.md"
+        mock_agent.persona_manager.get_persona_info.return_value = {"name": "new_persona"}
+        with TestClient(app) as client:
+            resp = client.post("/v1/personas/new_persona/generate", json={"description": "A wise persona"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["status"] == "created"
+        assert data["info"]["name"] == "new_persona"
+
+
+class TestV1OpenAICompatible:
+    def test_list_models(self):
+        with TestClient(app) as client:
+            resp = client.get("/v1/models")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["object"] == "list"
+        assert len(data["data"]) >= 1
+        assert data["data"][0]["id"] == "adam-cognet"
+
+    def test_chat_completions(self, mock_agent):
+        with TestClient(app) as client:
+            resp = client.post("/v1/chat/completions", json={
+                "model": "adam-cognet",
+                "messages": [{"role": "user", "content": "hello"}],
+            })
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["object"] == "chat.completion"
+        assert data["choices"][0]["message"]["role"] == "assistant"
+        assert data["choices"][0]["message"]["content"] == "Hello from Adam."

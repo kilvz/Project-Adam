@@ -1,17 +1,18 @@
 import sys
 import logging
 
-from .agent import CognitiveAgent
 from .config import setup_logging
-from .ui.cli import run_cli
-from .ui.webui import run_web_ui
-from .ui.voice import VoiceMode
+setup_logging()
+
+from .agent import CognitiveAgent  # noqa: E402 — must follow setup_logging()
+from .ui.cli import run_cli  # noqa: E402
+from .ui.webui import run_web_ui  # noqa: E402
+from .ui.voice import VoiceMode  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
 
 def main():
-    setup_logging()
     agent = CognitiveAgent()
     if agent.persona and agent.persona.essence:
         logger.info("Adam — %s...", agent.persona.essence[:80])

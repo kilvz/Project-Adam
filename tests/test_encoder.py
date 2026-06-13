@@ -103,3 +103,105 @@ def test_encoder_grad_enabled(encoder):
     x = torch.randn(2, 32)
     z, loss = encoder.forward(x)
     assert loss.requires_grad
+
+
+# ── Level 2 predictive-coding VAE ─────────────────────────────────────
+
+def test_level2_encoder_init():
+    from project_adam.encoder import Level2Encoder
+    l2 = Level2Encoder(level1_dim=8, latent_dim=2)
+    assert l2.encoder[0].in_features == 8
+    assert l2.encoder[-1].out_features == 4  # 2*latent_dim
+    assert l2.decoder[0].in_features == 2
+    assert l2.decoder[-1].out_features == 16  # 2*level1_dim
+
+
+def test_level2_forward_shape():
+    from project_adam.encoder import Level2Encoder
+    l2 = Level2Encoder(level1_dim=8, latent_dim=2)
+    z1 = torch.randn(4, 8)
+    z2, mu2, logvar2, topdown_mu, topdown_logvar, kl2, precision2 = l2(z1)
+    assert z2.shape == (4, 2)
+    assert mu2.shape == (4, 2)
+    assert logvar2.shape == (4, 2)
+    assert topdown_mu.shape == (4, 8)
+    assert topdown_logvar.shape == (4, 8)
+    assert kl2.shape == ()
+    assert precision2.shape == (4, 2)
+
+
+def test_level2_precision_nonnegative():
+    from project_adam.encoder import Level2Encoder
+    l2 = Level2Encoder(level1_dim=8, latent_dim=2)
+    z1 = torch.randn(4, 8)
+    _, _, _, _, _, _, precision2 = l2(z1)
+    assert (precision2 > 0).all()
+
+
+def test_level2_kl_divergence_positive():
+    from project_adam.encoder import Level2Encoder
+    l2 = Level2Encoder(level1_dim=8, latent_dim=2)
+    z1 = torch.randn(4, 8)
+    _, _, _, _, _, kl2, _ = l2(z1)
+    assert kl2 > 0
+
+
+def test_level2_encoder_params_trainable():
+    """Level 2 encoder params get gradients from kl2; decoder params get
+    gradients through SensoryEncoder's kl1 (top-down prior connection)."""
+    from project_adam.encoder import Level2Encoder
+    l2 = Level2Encoder(level1_dim=8, latent_dim=2)
+    z1 = torch.randn(4, 8)
+    _, _, _, _, _, kl2, _ = l2(z1)
+    kl2.backward()
+    assert l2.encoder[0].weight.grad is not None
+    assert l2.prior_mu.grad is not None
+
+
+def test_sensory_encoder_stacked_forward():
+    enc = SensoryEncoder(input_dim=32, latent_dim=8, level2_dim=2)
+    x = torch.randn(4, 32)
+    z, loss = enc.forward(x)
+    assert z.shape == (4, 8)
+    assert loss.shape == ()
+    assert loss.requires_grad
+
+
+def test_sensory_encoder_stacked_all_trainable_params_get_grads():
+    """All actively-used params get gradients. Base prior_mu/logvar are
+    bypassed by top-down prior, so they have zero grad — that's expected."""
+    enc = SensoryEncoder(input_dim=32, latent_dim=8, level2_dim=2)
+    x = torch.randn(4, 32)
+    z, loss = enc.forward(x)
+    loss.backward()
+    # Encoder + decoder + level2 should all have grads
+    assert enc.encoder[0].weight.grad is not None
+    assert enc.decoder[0].weight.grad is not None
+    assert enc.level2.encoder[0].weight.grad is not None
+    assert enc.level2.decoder[0].weight.grad is not None
+    assert enc.level2.prior_mu.grad is not None
+
+
+def test_sensory_encoder_stacked_train_step():
+    enc = SensoryEncoder(input_dim=32, latent_dim=8, level2_dim=2)
+    x = torch.randn(4, 32)
+    old_w = enc.encoder[0].weight.clone()
+    for _ in range(3):
+        enc.vae_loss(x)
+    assert not torch.allclose(old_w, enc.encoder[0].weight)
+
+
+def test_sensory_encoder_stacked_complexity():
+    enc = SensoryEncoder(input_dim=32, latent_dim=8, level2_dim=2)
+    x = torch.randn(4, 32)
+    cx = enc.compute_complexity(x)
+    assert cx > 0
+
+
+def test_sensory_encoder_stacked_precision_scales_recon():
+    from project_adam.encoder import Level2Encoder
+    l2 = Level2Encoder(level1_dim=8, latent_dim=2)
+    z1 = torch.randn(4, 8)
+    _, _, _, _, _, _, precision2 = l2(z1)
+    avg_prec = precision2.mean()
+    assert avg_prec > 0

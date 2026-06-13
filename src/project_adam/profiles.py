@@ -33,6 +33,7 @@ class UserProfileManager:
                     "custom_rules": [],
                     "first_seen": time.time(),
                     "last_seen": time.time(),
+                    "somatic_state": [0.0] * 8,
                 }
                 self.save()
             return self.profiles[name]

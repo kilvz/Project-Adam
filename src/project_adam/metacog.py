@@ -16,22 +16,15 @@ class MetacogPolicy(nn.Module):
     """
     Neural network that learns which metacognitive action to take.
     
-    Inputs (5 features):
-    - confidence: model confidence in current answer
-    - uncertainty: inverse entropy of model logits
-    - sfl_q: social feature learning value (did people like this style?)
-    - consecutive_low_conf: how many turns low confidence in a row
-    - learning_progress: reward trend (improving or not?)
+    Inputs (9 features, expanded from 5 via Rev I):
+    - confidence, uncertainty, sfl_q, consecutive_low_conf,
+    - reward_temporal_inconsistency (variance of recent rewards)
+    - 4 efficacy sources: mastery, vicarious, verbal, physiological
     
-    Output: 5 action logits
-    - EXPLORE: try new approaches
-    - REPLAY: consolidate/sleep learning
-    - ASK_FOR_HELP: query for information
-    - STOP_AND_THINK: pause for deliberation
-    - SWITCH_STRATEGY: change approach
+    Output: 5 action logits (EXPLORE, REPLAY, ASK_FOR_HELP, STOP_AND_THINK, SWITCH_STRATEGY)
     """
     
-    def __init__(self, n_features=5, n_actions=_N_ACTIONS):
+    def __init__(self, n_features=9, n_actions=_N_ACTIONS):
         super().__init__()
         self.fc = nn.Sequential(
             nn.Linear(n_features, 32),
@@ -49,12 +42,11 @@ class MetacognitiveController:
     """
     Learns when to use which metacognitive strategy.
     
+    Expanded to 9 input features (architecture Rev I), with calibration (Rev K)
+    tracking, FOK/TOT detection, and PFC gating (Rev J).
+    
     IMPORTANT: This should be PRIMARILY LEARNED (not rule-based).
     The old code was 90% rule-based; this fixes it to be 90% learned.
-    
-    Key fix (Gap #5):
-    - Old: 90% rule → 10% learned (backwards)
-    - New: 10% rule → 90% learned (correct)
     
     The learning process:
     1. Take action (rule or learned)
@@ -65,6 +57,7 @@ class MetacognitiveController:
     def __init__(self, lr=1e-3, rule_phase_length=100):
         # Confidence tracking
         self.confidence_history = deque(maxlen=50)
+        self._last_confidence = 0.5
         self.recent_confidence = deque(maxlen=20)
         self.recent_rewards = deque(maxlen=20)
         self.strategy_history = deque(maxlen=20)
@@ -77,40 +70,70 @@ class MetacognitiveController:
         self.total_interactions = 0
         self.slow_path_used = 0
         
-        # Learning components
-        self._policy = MetacogPolicy(n_features=5, n_actions=_N_ACTIONS)
+        # Learning components — 9 features (5 original + 4 efficacy)
+        self._policy = MetacogPolicy(n_features=9, n_actions=_N_ACTIONS)
         self._optimizer = torch.optim.Adam(self._policy.parameters(), lr=lr)
         self._last_features = None
         self._last_action_idx = None
-        self._rule_phase_length = rule_phase_length  # How long to run rules before learning
+        self._rule_phase_length = rule_phase_length
         
         # Learning statistics
         self._action_counts = {a: 0 for a in CANONICAL_ACTIONS}
         self._action_rewards = {a: [] for a in CANONICAL_ACTIONS}
         self._policy_loss_history = deque(maxlen=100)
+        
+        # Self-efficacy tracker reference (injected after creation)
+        self._efficacy_tracker = None
+        
+        # Calibration tracking (Rev K)
+        self._confidence_at_retrieval = deque(maxlen=50)
+        self._retrieval_success = deque(maxlen=50)
+        self._calibration_history = deque(maxlen=50)
+
+    def set_efficacy_tracker(self, tracker):
+        """Inject the SelfEfficacyTracker for 4 additional features (5→9)."""
+        self._efficacy_tracker = tracker
 
     def _build_features(self, confidence, uncertainty, sfl_q):
-        """Extract 5 features for the metacognitive policy."""
+        """Extract 9 features for the metacognitive policy (5→9 via Rev I).
+
+        Features 0-4 (original):
+          [0] confidence
+          [1] uncertainty
+          [2] sfl_q
+          [3] consecutive_low_conf (clamped to [0,1])
+          [4] reward_temporal_inconsistency (variance of last 20 rewards)
+
+        Features 5-8 (efficacy, from Rev I, if tracker available):
+          [5] mastery, [6] vicarious, [7] verbal, [8] physiological
+        """
         c = confidence if confidence is not None else 0.5
         u = uncertainty if uncertainty is not None else 0.5
         q = sfl_q if sfl_q is not None else 0.5
-        
-        # How many consecutive low-confidence turns
+
         cl = min(1.0, self.consecutive_low_confidence / 10.0)
-        
-        # Learning progress: is reward trend improving?
-        lp = 0.0
-        if len(self.recent_rewards) >= 5:
+
+        reward_variance = 0.0
+        if len(self.recent_rewards) >= 2:
             recent = list(self.recent_rewards)
-            lp = (recent[-1] - recent[0]) / max(len(recent), 1)
-            lp = max(-1.0, min(1.0, lp))
-        
-        return torch.tensor([c, u, q, cl, lp], dtype=torch.float32)
+            mean_r = sum(recent) / len(recent)
+            reward_variance = sum((r - mean_r) ** 2 for r in recent) / len(recent)
+            reward_variance = max(0.0, min(1.0, reward_variance))
+
+        base = [c, u, q, cl, reward_variance]
+
+        if self._efficacy_tracker is not None:
+            base.extend(self._efficacy_tracker.vector())
+        else:
+            base.extend([0.5, 0.5, 0.5, 0.5])
+
+        return torch.tensor(base, dtype=torch.float32)
 
     def record_confidence(self, value):
         """Record model confidence estimate."""
         with self._lock:
             self.confidence_history.append(value)
+            self._last_confidence = value
 
     def _avg_confidence(self):
         """Thread-safe confidence average."""
@@ -133,6 +156,7 @@ class MetacognitiveController:
         confidence = max(0.0, min(1.0, 1.0 - uncertainty))
         
         self.confidence_history.append(confidence)
+        self._last_confidence = confidence
         return confidence, uncertainty
 
     def should_search(self, confidence, threshold=0.3):
@@ -328,4 +352,72 @@ class MetacognitiveController:
             "best_action": best_action,
             "avg_policy_loss": round(avg_policy_loss, 4),
             "action_counts": dict(self._action_counts),
+            "avg_calibration": round(self.avg_calibration(), 4),
         }
+
+    # ── Calibration (Rev K) ──────────────────────────────────────────────
+
+    def record_retrieval(self, confidence_at_retrieval, succeeded):
+        """Record a retrieval attempt for calibration tracking.
+
+        Args:
+            confidence_at_retrieval: Model confidence when retrieval was attempted.
+            succeeded: Whether retrieval succeeded (found result).
+        """
+        self._confidence_at_retrieval.append(confidence_at_retrieval)
+        self._retrieval_success.append(1.0 if succeeded else 0.0)
+
+    def metacognitive_accuracy(self):
+        """Calibration metric: 1 - |confidence - actual_performance|.
+
+        Returns the average over recent retrieval history. 1.0 = perfectly
+        calibrated, 0.0 = completely miscalibrated.
+        """
+        if not self._confidence_at_retrieval:
+            return 1.0
+        errors = []
+        for conf, success in zip(self._confidence_at_retrieval, self._retrieval_success):
+            errors.append(abs(conf - success))
+        return max(0.0, 1.0 - (sum(errors) / len(errors)))
+
+    def avg_calibration(self):
+        """Average calibration accuracy over recent history."""
+        return self.metacognitive_accuracy()
+
+    def detect_fok(self, confidence, retrieval_succeeded):
+        """Feeling-of-knowing: confidence at retrieval vs. success.
+
+        Returns True if confidence was high (≥0.7) and retrieval succeeded
+        (the agent "knew" it knew).
+        """
+        return confidence >= 0.7 and retrieval_succeeded
+
+    def detect_tot(self, confidence, retrieval_succeeded):
+        """Tip-of-tongue: high confidence + failed retrieval.
+
+        Returns True if the agent was confident but couldn't retrieve,
+        indicating a TOT state.
+        """
+        return confidence >= 0.7 and not retrieval_succeeded
+
+    # ── PFC Gate (Rev J) ─────────────────────────────────────────────────
+
+    @staticmethod
+    def compute_gate(conf_prior, relevance, threshold=0.3):
+        """PFC gate: P(entry_to_WM) = sigmoid(conf_prior × relevance - threshold).
+
+        Uses prior-turn confidence to break the circular dependency between
+        WM contents and metacognitive confidence. Higher conf_prior means the
+        agent is more willing to admit new information (trusting its current
+        understanding).
+
+        Args:
+            conf_prior: Prior-turn metacognitive confidence [0, 1].
+            relevance: Dot-product relevance of new content to current context.
+            threshold: Baseline admission threshold.
+
+        Returns:
+            Probability in [0, 1] of admitting the content into WM.
+        """
+        raw = conf_prior * relevance - threshold
+        return 1.0 / (1.0 + math.exp(-raw * 5.0))  # steepened sigmoid

@@ -7,6 +7,7 @@ from ..config import get_memory_dir
 from .store import SQLiteStore
 
 _COMPRESSION_SIM = 0.92
+_SEQUENCE_NGRAM = 3
 
 
 class EpisodicMemory:
@@ -138,6 +139,47 @@ class EpisodicMemory:
     def recent(self, n=10):
         with self._lock:
             return list(self.episodes[-n:])
+
+    def compress_sequences(self):
+        """Temporal compression: detect repeated (text, action) n-gram sequences.
+
+        Walks episodes in time order, computes hashes of text+action tuples,
+        and marks repeated n-gram windows with a 'repeat_of' pointer to the
+        first occurrence. Removes redundant entries from the episode list.
+        """
+        with self._lock:
+            if len(self.episodes) < _SEQUENCE_NGRAM * 2:
+                return 0
+        n = _SEQUENCE_NGRAM
+        seen = {}
+        to_remove = set()
+        with self._lock:
+            for i in range(len(self.episodes) - n + 1):
+                gram = []
+                for j in range(n):
+                    ep = self.episodes[i + j]
+                    text = (ep.get("text") or "")[:50]
+                    action = (ep.get("action") or "")[:50]
+                    gram.append((text, action))
+                gram_key = hash(tuple(gram))
+                if gram_key in seen:
+                    first = seen[gram_key]
+                    # Tag all episodes in this repeat as duplicates
+                    for j in range(n):
+                        idx = i + j
+                        if idx not in to_remove:
+                            self.episodes[idx]["repeat_of"] = first + j
+                            to_remove.add(idx)
+                else:
+                    seen[gram_key] = i
+            if to_remove:
+                self.episodes = [
+                    e for i, e in enumerate(self.episodes)
+                    if i not in to_remove
+                ]
+                self._rebuild_symbolic_index()
+                self.save()
+        return len(to_remove)
 
     def prune(self, threshold=0.3):
         with self._lock:

@@ -125,6 +125,55 @@ def adam_get_status() -> dict:
     return status
 
 
+# ── Multi-modal Tools ────────────────────────────────────────────────
+
+
+@mcp.tool(description="Submit visual feature data for VisionEncoder processing. Stores latent representation in profile and working memory.")
+def adam_process_vision(features: list, description: str = "") -> dict:
+    """Process visual feature vector through Adam's VisionEncoder.
+
+    Architecture path: agent.process_visual_data() → VisionEncoder.train_step()
+    → latent_z stored in profile + working memory.
+
+    Args:
+        features: 2048-element float list (pre-extracted visual features).
+        description: Optional text label for this visual input.
+
+    Returns:
+        Dict with latent_z (first 5 dims), loss, sparsity, complexity.
+    """
+    agent = _get_agent()
+    import numpy as np
+    data = np.array(features, dtype=np.float32)
+    result = agent.process_visual_data(data)
+    if description:
+        agent.working_memory.add("user", f"[vision-input] {description}")
+    return result
+
+
+@mcp.tool(description="Submit audio feature data for AudioEncoder processing. Stores latent representation in profile and working memory.")
+def adam_process_audio(features: list, description: str = "") -> dict:
+    """Process audio feature vector through Adam's AudioEncoder.
+
+    Architecture path: agent.process_audio_data() → AudioEncoder.train_step()
+    → latent_z stored in profile + working memory.
+
+    Args:
+        features: 1024-element float list (pre-extracted audio features).
+        description: Optional text label for this audio input.
+
+    Returns:
+        Dict with latent_z (first 5 dims), loss, sparsity, complexity.
+    """
+    agent = _get_agent()
+    import numpy as np
+    data = np.array(features, dtype=np.float32)
+    result = agent.process_audio_data(data)
+    if description:
+        agent.working_memory.add("user", f"[audio-input] {description}")
+    return result
+
+
 # ── Teaching Tools (write via architecture paths) ───────────────────
 
 
@@ -234,17 +283,21 @@ def adam_teach_skill(context: str, action: str, reward: float = 0.8) -> dict:
 # ── Learning Trigger Tools ──────────────────────────────────────────
 
 
-@mcp.tool(description="Run the full 6-step consolidation cycle on all accumulated episodes (human + MCP-taught).")
+@mcp.tool(description="Run the full 8-step consolidation cycle on all accumulated episodes (human + MCP-taught).")
 def adam_consolidate(rpe: float = 1.0) -> dict:
-    """Run the full 6-step cognitive consolidation cycle.
+    """Run the full 8-step cognitive consolidation cycle.
 
     Steps:
-    1. Replay: sample episodes from memory
-    2. Prioritize: high-RPE events first
-    3. Abstract: compress repeated patterns into schemata
-    4. Prune: remove redundant/noisy memories
-    5. Update world model: Bayesian update
-    6. Update procedural policies: offline RL
+    1. Prioritized replay: sample episodes weighted by |RPE|, interleaved with old schemata (CLS)
+    2. TD feature extraction: learn value/advantage from replay data
+    3a. Abstract repeated patterns -> schemata (semantic memory)
+    3b. Developmental noise: N(0, sigma^2) perturbations -> structural variation
+    3c. DiffMemory update via gradient descent + Hebbian plasticity (Rev A)
+    4. Selectionist pruning: LRU + surprise-gated + degenerate ensemble fallback
+    5. Reentry: DiffMemory patterns re-activate originating episodic traces
+    6. Bayesian world model update: posterior from consolidated experiences
+    7. Procedural policy update: offline RL from episodic experiences
+    8. Re-encode prune: drop DiffMemory patterns with high reconstruction error
 
     Same path as the metacog's REPLAY action.
 
@@ -275,7 +328,7 @@ def adam_self_play(action: str = "status") -> dict:
 
     The thread generates (query, teacher_response) pairs into episodic memory
     during idle time. The metacog's REPLAY action consolidates them through
-    the full 6-step cycle.
+    the full 8-step cycle.
 
     Args:
         action: "start", "stop", "restart", or "status" (default).

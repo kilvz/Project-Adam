@@ -1,7 +1,8 @@
-"""Tests for DiffMemory module."""
+"""Tests for DiffMemory module — dual learning, ensemble, Hebbian, STDP."""
 
 import numpy as np
 import pytest
+import torch
 
 from project_adam.memory.diffmemory import DiffMemory
 
@@ -10,7 +11,10 @@ from project_adam.memory.diffmemory import DiffMemory
 def mem():
     return DiffMemory(dim=8, hidden_mult=2, depth=2, max_patterns=5,
                       surprise_threshold=0.01, momentum_beta=0.9,
-                      momentum_scale=0.5, weight_decay=1e-4, lr=1e-3)
+                      momentum_scale=0.5, weight_decay=1e-4, lr=1e-3,
+                      hebbian_lr=1e-4, hebbian_decay=0.01,
+                      stdp_lr=1e-5, ensemble_size=3,
+                      developmental_noise_std=0.01)
 
 
 class TestDiffMemory:
@@ -29,17 +33,12 @@ class TestDiffMemory:
             assert 0.0 <= sim <= 1.0
 
     def test_store_deduplicates(self, mem):
-        """Training on the same pattern should reduce its reconstruction error over time."""
         emb = np.random.randn(1, 8).astype(np.float32)
         mem.store(emb, texts=["original"])
         count_after_first = mem.stats()["num_patterns"]
-
-        # Store same embedding with momentum reset
         mem._momentum = 0.0
         mem.store(emb, texts=["duplicate"])
         count_after_second = mem.stats()["num_patterns"]
-
-        # After two stores, max_patterns should still limit growth
         assert count_after_second <= mem.max_patterns
 
     def test_retrieve_empty(self, mem):
@@ -47,21 +46,16 @@ class TestDiffMemory:
         assert results == []
 
     def test_retrieve_similarity_threshold(self, mem):
-        """Retrieved patterns must have similarity > 0.5."""
         embs = np.random.randn(2, 8).astype(np.float32)
         texts = ["alpha", "beta"]
         mem.store(embs, texts=texts)
-
-        # Query with random vector — unlikely to match > 0.5
         query = np.random.randn(8).astype(np.float32)
         results = mem.retrieve(query, k=5)
-        assert len(results) <= 2  # never more than stored
+        assert len(results) <= 2
 
     def test_momentum_tracking(self, mem):
-        """Verify momentum buffer is updated after store()."""
         emb = np.random.randn(1, 8).astype(np.float32)
         mem.store(emb, texts=["test"])
-        # Momentum should be > 0 after a store event
         stats = mem.stats()
         assert "momentum" in stats
         assert isinstance(stats["momentum"], float)
@@ -101,7 +95,6 @@ class TestDiffMemory:
         assert mem.stats()["num_patterns"] <= 5
 
     def test_torch_input(self, mem):
-        import torch
         emb = torch.randn(1, 8)
         mem.store(emb, texts=["torch input"])
         assert mem.stats()["num_patterns"] == 1
@@ -113,13 +106,47 @@ class TestDiffMemory:
         query = np.random.randn(8).astype(np.float32)
         results = mem.retrieve(query, k=2)
         for text, _ in results:
-            assert text in texts or text == ""  # similarity gate may filter
+            assert text in texts or text == ""
 
     def test_adamw_weight_decay(self, mem):
-        """Verify optimizer is AdamW (not Adam)."""
-        assert "AdamW" in type(mem.optimizer).__name__
+        assert "AdamW" in type(mem.optimizers[0]).__name__
 
     def test_reencode_prune(self, mem):
-        """consolidate() should not crash with empty memory."""
         mem.consolidate()
         assert mem.stats()["num_patterns"] == 0
+
+    # ── New tests for dual learning ──────────────────────────────────
+
+    def test_ensemble_size(self, mem):
+        assert len(mem.models) == 3
+        assert mem.ensemble_size == 3
+
+    def test_hebbian_lr_config(self, mem):
+        assert mem.hebbian_lr == 1e-4
+        assert mem.hebbian_decay == 0.01
+
+    def test_stdp_lr_config(self, mem):
+        assert mem.stdp_lr == 1e-5
+
+    def test_developmental_noise_default(self, mem):
+        assert mem.developmental_noise_std == 0.01
+
+    def test_hebbian_weights_change_after_store(self, mem):
+        """After store, Hebbian should have modified weights."""
+        w_before = [p.clone() for p in mem.models[0].parameters()]
+        emb = np.random.randn(1, 8).astype(np.float32)
+        mem.store(emb, texts=["hebbian_test"])
+        changed = False
+        for p_before, p_after in zip(w_before, mem.models[0].parameters()):
+            if not torch.allclose(p_before, p_after):
+                changed = True
+                break
+        assert changed, "Weights should change after Hebbian update"
+
+    def test_ensemble_members_diverge(self, mem):
+        """Ensemble members should have different weights due to noise + independent learning."""
+        emb = np.random.randn(3, 8).astype(np.float32)
+        mem.store(emb, texts=["a", "b", "c"])
+        w0 = list(mem.models[0].parameters())[0].clone()
+        w1 = list(mem.models[1].parameters())[0].clone()
+        assert not torch.allclose(w0, w1), "Ensemble members should diverge"

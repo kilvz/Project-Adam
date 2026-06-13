@@ -3,6 +3,40 @@ import threading
 import math
 from collections import defaultdict
 
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+class OutcomePredictor(nn.Module):
+    """Amortized outcome predictor (architecture Rev M).
+
+    Small MLP mapping (state_embedding, policy_embedding) → expected
+    outcome distribution Q(o|π).  Avoids expensive multi-step rollouts
+    at decision time by amortising the predictive mapping.
+
+    Architecture: Linear(S+P → 64) → ReLU → Linear(64 → 32) → ReLU → Linear(32 → 2)
+    Output: [mean, logvar] of predicted outcome.
+    """
+
+    def __init__(self, state_dim=7, policy_dim=5, hidden_dim=64):
+        super().__init__()
+        input_dim = state_dim + policy_dim
+        self.net = nn.Sequential(
+            nn.Linear(input_dim, hidden_dim),
+            nn.ReLU(),
+            nn.Linear(hidden_dim, hidden_dim // 2),
+            nn.ReLU(),
+            nn.Linear(hidden_dim // 2, 2),  # mean, logvar
+        )
+
+    def forward(self, state, policy):
+        x = torch.cat([state, policy], dim=-1)
+        out = self.net(x)
+        mean = out[..., 0]
+        logvar = out[..., 1]
+        return mean, logvar
+
 
 class WorldModel:
     def __init__(self, prior_mean=0.0, prior_var=1.0, obs_var=0.5, transition_var=0.2):
@@ -112,6 +146,100 @@ class WorldModel:
                     k: v for k, v in self._transition_history.items() if k[0] != e
                 }
 
+    # ── Amortized EFE (architecture Rev M) ──────────────────────────────
+
+    def _ensure_outcome_predictor(self, state_dim=7, policy_dim=5):
+        """Lazy-init the outcome predictor."""
+        if not hasattr(self, '_outcome_predictor') or self._outcome_predictor is None:
+            self._outcome_predictor = OutcomePredictor(
+                state_dim=state_dim, policy_dim=policy_dim,
+            )
+            self._outcome_predictor_optimizer = torch.optim.Adam(
+                self._outcome_predictor.parameters(), lr=1e-3,
+            )
+            self._outcome_predictor_buffer = []
+
+    def efe(self, state_vector, policy_matrix, prior_mean=0.0, prior_logvar=0.0):
+        """Compute expected free energy G(π) for each candidate policy.
+
+        Args:
+            state_vector: 1-D tensor (state_dim,) — current world state embedding.
+            policy_matrix: 2-D tensor (n_policies, policy_dim) — candidate policies.
+            prior_mean: Scalar prior preference for outcomes (default 0.0).
+            prior_logvar: Scalar prior uncertainty (default 0.0 → var=1.0).
+
+        Returns:
+            g_values: 1-D tensor (n_policies,) — G(π) for each policy.
+            means: 1-D tensor (n_policies,) — predicted outcome means.
+            logvars: 1-D tensor (n_policies,) — predicted outcome log-vars.
+        """
+        self._ensure_outcome_predictor()
+        device = next(self._outcome_predictor.parameters()).device
+        s = state_vector.to(device).unsqueeze(0)          # (1, state_dim)
+        p = policy_matrix.to(device)                       # (n, policy_dim)
+        n = p.shape[0]
+        s_expanded = s.expand(n, -1)                       # (n, state_dim)
+
+        with torch.no_grad():
+            mean, logvar = self._outcome_predictor(s_expanded, p)
+
+        # Pragmatic term: -CrossEntropy(Q(o|π) || P(o))
+        # Full Gaussian cross-entropy (Rev M):
+        #   H = 0.5*log(2πσ²_p) + (σ²_q + (μ_q - μ_p)²) / (2σ²_p)
+        #   G_pragmatic = -H  (negate because EFE = -H - IG)
+        var = torch.exp(logvar)
+        var_prior = torch.exp(prior_logvar)
+        cross_entropy = 0.5 * prior_logvar + (var + (mean - prior_mean) ** 2) / (2.0 * var_prior)
+        pragmatic = -cross_entropy
+
+        # Epistemic term: KL[Q(s|o,π) || Q(s|π)]
+        # Under Gaussian: 0.5 * (logvar_prior - logvar + (var + (mean - prior)^2) / var_prior - 1)
+        kl_div = 0.5 * (prior_logvar - logvar + (var + (mean - prior_mean) ** 2) / var_prior - 1.0)
+
+        g_values = pragmatic + kl_div
+        return g_values, mean, logvar
+
+    def record_outcome(self, state_vector, policy_vector, actual_outcome):
+        """Record a (state, policy, outcome) triple for predictor training.
+
+        Args:
+            state_vector: 1-D tensor (state_dim,).
+            policy_vector: 1-D tensor (policy_dim,).
+            actual_outcome: Scalar reward/value observed.
+        """
+        self._ensure_outcome_predictor()
+        self._outcome_predictor_buffer.append({
+            "state": state_vector.cpu(),
+            "policy": policy_vector.cpu(),
+            "outcome": float(actual_outcome),
+        })
+        if len(self._outcome_predictor_buffer) > 500:
+            self._outcome_predictor_buffer = self._outcome_predictor_buffer[-300:]
+
+    def train_outcome_predictor(self, batch_size=32):
+        """Train the amortized outcome predictor on recorded experiences."""
+        self._ensure_outcome_predictor()
+        buf = self._outcome_predictor_buffer
+        if len(buf) < batch_size:
+            return 0.0
+        import random
+        batch = random.sample(buf, min(batch_size, len(buf)))
+        states = torch.stack([b["state"] for b in batch])
+        policies = torch.stack([b["policy"] for b in batch])
+        outcomes = torch.tensor([b["outcome"] for b in batch], dtype=torch.float32)
+
+        self._outcome_predictor.train()
+        self._outcome_predictor_optimizer.zero_grad()
+        mean, logvar = self._outcome_predictor(states, policies)
+        # Gaussian negative log-likelihood loss
+        var = torch.exp(logvar)
+        loss = F.mse_loss(mean, outcomes) + 0.5 * (logvar + (outcomes - mean) ** 2 / var).mean()
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(self._outcome_predictor.parameters(), 1.0)
+        self._outcome_predictor_optimizer.step()
+        self._outcome_predictor.eval()
+        return loss.item()
+
     def uncertainty(self, entity, attribute):
         _, var, _ = self.entities.get(entity.lower(), {}).get(attribute, (0.0, self._prior_var, 0))
         return math.sqrt(var)
@@ -128,6 +256,10 @@ class WorldModel:
                 "obs_var": self._obs_var,
                 "transition_var": self._transition_var,
             }
+            if hasattr(self, '_outcome_predictor') and self._outcome_predictor is not None:
+                data["outcome_predictor"] = self._outcome_predictor.state_dict()
+                data["outcome_optimizer"] = self._outcome_predictor_optimizer.state_dict()
+                data["outcome_buffer"] = self._outcome_predictor_buffer
         with open(path, "wb") as f:
             pickle.dump(data, f)
 
@@ -144,6 +276,15 @@ class WorldModel:
             self._prior_var = data.get("prior_var", self._prior_var)
             self._obs_var = data.get("obs_var", self._obs_var)
             self._transition_var = data.get("transition_var", self._transition_var)
+            pred_state = data.get("outcome_predictor")
+            if pred_state is not None:
+                self._ensure_outcome_predictor()
+                self._outcome_predictor.load_state_dict(pred_state)
+                opt_state = data.get("outcome_optimizer")
+                if opt_state is not None:
+                    self._outcome_predictor_optimizer.load_state_dict(opt_state)
+                buf = data.get("outcome_buffer", [])
+                self._outcome_predictor_buffer = buf
 
     def simulate(self, entity, attribute, value):
         pred = self.predict_transition(entity, attribute)

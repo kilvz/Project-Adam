@@ -77,6 +77,25 @@ def get_generation_config(model_name=None):
     return cfg
 
 
+# ── Per-model prompt budgets (tokens) ──────────────────────────────────
+# A 0.5B model chokes on verbose system prompts; tier it by model size.
+_PROMPT_BUDGETS = {
+    "0.5B": 600,
+    "1.5B": 1200,
+    "3B":   2500,
+}
+_DEFAULT_PROMPT_BUDGET = 2500
+
+
+def get_prompt_budget(model_name=None):
+    """Max tokens allowed for system prompt, based on model size."""
+    if model_name:
+        for pattern, budget in _PROMPT_BUDGETS.items():
+            if pattern in model_name:
+                return budget
+    return _DEFAULT_PROMPT_BUDGET
+
+
 def build_gen_kwargs(gen_config):
     """Build kwargs dict for model.generate() from a generation config.
 
@@ -106,6 +125,20 @@ DIFFMEMORY_CONFIG = {
     "momentum_beta": 0.9,
     "momentum_scale": 0.5,
     "weight_decay": 1e-4,
+    "lr": 1e-3,
+    "loss_fn": "mse",
+    "gradient_surprise_scale": 0.5,
+    "hebbian_lr": 1e-4,
+    "hebbian_decay": 0.01,
+    "stdp_lr": 1e-5,
+    "ensemble_size": 3,
+    "developmental_noise_std": 0.01,
+}
+
+SOMATIC_CONFIG = {
+    "enabled": True,
+    "input_dim": 16,
+    "hidden_dim": 8,
     "lr": 1e-3,
 }
 

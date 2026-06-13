@@ -214,15 +214,47 @@ class SemanticMemory:
                             frontier.append((t, depth + 1))
         return results
 
-    def retrieve(self, query, k=3):
+    def _compute_prototypes(self):
+        """Compute prototype embedding per category (Rev F prototypicality).
+
+        Prototype = mean embedding across all schemas sharing a category.
+        Returns dict mapping category -> prototype_emb (or None if empty).
+        """
+        categories = {}
+        for sid, schema in self.schemas.items():
+            cat = schema.get("category", "unknown")
+            emb = schema.get("emb")
+            if emb is not None:
+                categories.setdefault(cat, []).append(emb)
+        prototypes = {}
+        for cat, embs in categories.items():
+            if embs:
+                prototypes[cat] = np.mean(embs, axis=0)
+        return prototypes
+
+    def retrieve(self, query, k=3, prototypicality_weight=0.3):
+        """Retrieve schemata, weighting by both query similarity and prototypicality.
+
+        Prototypicality (Rev F) weights schemata by how prototype-like they are
+        within their category — Tversky & Kahneman's representativeness heuristic.
+
+        final_score = (1 - α) * sim_query + α * sim_prototype
+        where α = prototypicality_weight (default 0.3).
+        """
         if not query.strip() or self.embedder is None:
             return []
         q_emb = self._encode(query)
+        prototypes = self._compute_prototypes() if prototypicality_weight > 0 else {}
         with self._lock:
             scored = []
             for sid, schema in self.schemas.items():
-                sim = self._cosine(q_emb, schema.get("emb"))
-                scored.append((schema.get("category", "unknown"), schema["facts"], sim))
+                cat = schema.get("category", "unknown")
+                emb = schema.get("emb")
+                sim = self._cosine(q_emb, emb)
+                if cat in prototypes and prototypes[cat] is not None:
+                    proto_sim = self._cosine(emb, prototypes[cat])
+                    sim = (1 - prototypicality_weight) * sim + prototypicality_weight * proto_sim
+                scored.append((cat, schema["facts"], sim))
             scored.sort(key=lambda x: -x[2])
         return scored[:k]
 

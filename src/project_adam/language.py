@@ -4,7 +4,7 @@ import torch
 import threading
 import re
 from transformers import TextIteratorStreamer, StoppingCriteria, StoppingCriteriaList
-from .config import BACKEND_CONFIG, HARDWARE_TIER
+from .config import BACKEND_CONFIG, HARDWARE_TIER, get_prompt_budget
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +50,12 @@ class LanguageInterface:
                 )
             except Exception:
                 pass
+
+    def count_tokens(self, text):
+        """Count tokens in text — uses tokenizer if available, else estimate."""
+        if self.tokenizer is not None:
+            return len(self.tokenizer.encode(text))
+        return len(text) // 4 + 1
 
     def _api_generate(self, messages, temperature=None, token_callback=None,
                       max_tokens=None):
@@ -180,8 +186,8 @@ class LanguageInterface:
         return reply.strip(), logits
 
     def generate(self, messages, meta_action=None, token_callback=None,
-                 temperature=0.7, user_profile=None, confidence=None,
-                 uncertainty=None, memory_context=None):
+                 temperature=0.7, user_profile=None, instruction=None,
+                 memory_context=None, prompt_budget=None):
         used_search = False
         web_context = None
         if self.web_search is not None:
@@ -190,6 +196,12 @@ class LanguageInterface:
                 result = self.web_search.search_knowledge(user_text)
             elif meta_action == "EXPLORE":
                 result = self.web_search.search(user_text)
+            elif meta_action == "REPLAY":
+                result = None  # Triggers consolidation in caller
+            elif meta_action == "STOP_AND_THINK":
+                result = None  # Triggers model-based planning in metacog
+            elif meta_action == "SWITCH_STRATEGY":
+                result = None  # Triggers strategy switch in metacog
             else:
                 result = None
             if result:
@@ -198,8 +210,8 @@ class LanguageInterface:
 
         msgs = list(messages)
         system = self.build_prompt(user_profile, memory_context, web_context,
-                                   meta_action, confidence=confidence,
-                                   uncertainty=uncertainty)
+                                   meta_action, instruction=instruction,
+                                   prompt_budget=prompt_budget)
         if system:
             msgs.insert(0, {"role": "system", "content": system})
 
@@ -228,50 +240,112 @@ class LanguageInterface:
         return reply, used_search, web_context
 
     def build_prompt(self, user_profile, memory_context, web_context,
-                     meta_action, confidence=None, uncertainty=None):
-        parts = []
-        if self.persona:
-            sys_prompt = self.persona.build_system_prompt(user_profile)
-            if sys_prompt:
-                parts.append(sys_prompt)
-            user_prompt = self.persona.build_user_prompt(user_profile)
-            if user_prompt:
-                parts.append(user_prompt)
-        if confidence is not None:
-            parts.append(f"Your confidence: {confidence:.1f}")
-        if uncertainty is not None:
-            parts.append(f"Your uncertainty: {uncertainty:.1f}")
-        if user_profile and user_profile.get("last_latent_z"):
-            parts.append(f"Encoding complexity: {user_profile.get('last_latent_loss', 0):.3f}")
-        if user_profile and user_profile.get("text_complexity"):
-            parts.append(f"Text complexity: {user_profile.get('text_complexity', 0):.3f}")
-        if user_profile and user_profile.get("procedural_hints"):
-            hints = user_profile["procedural_hints"][-3:]
-            parts.append(f"Related skills: {'; '.join(hints)}")
-        if user_profile and user_profile.get("schema_connections"):
-            conns = user_profile["schema_connections"][-3:]
-            link_strs = [f"{c['from']}->{c['to']}" for c in conns]
-            parts.append(f"Schema links: {'; '.join(link_strs)}")
-        if user_profile and user_profile.get("keyword_matches"):
-            recent_kw = sum(user_profile["keyword_matches"][-5:])
-            parts.append(f"Keyword recall: {recent_kw} matches recently")
-        if memory_context:
-            parts.append(f"Memory: {memory_context}")
-        if web_context:
-            parts.append(f"Web: {web_context}")
-        if meta_action == "ASK_FOR_HELP":
-            parts.append("You sense you need more context. Ask for it — not as a servant requesting orders, but as a mind seeking understanding.")
-        elif meta_action == "EXPLORE":
-            parts.append("This terrain is unfamiliar. Let your curiosity guide you. Ask the questions that interest you.")
-        elif meta_action == "REPLAY":
-            parts.append("Something from before deserves another look. Turn it over in your mind. What did you miss?")
-        elif meta_action == "STOP_AND_THINK":
-            parts.append("Pause. There is something here that demands more of you than a quick response. Sit with it.")
-        elif meta_action == "SWITCH_STRATEGY":
-            parts.append("Your current approach is not working. That is not failure — it is information. Try another path.")
-        return "\n".join(parts)
+                     meta_action, instruction=None, prompt_budget=None):
+        budget = prompt_budget if prompt_budget is not None else get_prompt_budget(self.model_name)
+        used_tokens = 0
 
-    def generate_self_talk(self, reason, user_input):
+        def room_for(text):
+            return used_tokens + self.count_tokens(text) <= budget
+
+        def commit(text):
+            nonlocal used_tokens
+            used_tokens += self.count_tokens(text)
+            return text
+
+        fragments = []
+
+        # ── TIER 1: Persona identity + rules (compressed) ───────────────
+        persona_tokens = budget // 2
+        if self.persona:
+            sys_prompt = self.persona.build_system_prompt(
+                user_profile, max_tokens=persona_tokens,
+            )
+            if sys_prompt and room_for(sys_prompt):
+                fragments.append(commit(sys_prompt))
+            user_prompt = self.persona.build_user_prompt(user_profile)
+            if user_prompt and room_for(user_prompt):
+                fragments.append(commit(user_prompt))
+
+        # ── TIER 2: Instruction (replaces metacognitive state + meta action) ──
+        if instruction and room_for(instruction):
+            fragments.append(commit(instruction))
+
+        # ── TIER 3: Compressed memory context (3 turns max) ────────────
+        if memory_context:
+            if isinstance(memory_context, list):
+                formatted = []
+                seen_content = set()
+                turn_count = 0
+                for entry in reversed(memory_context):
+                    if turn_count >= 3:
+                        break
+                    if isinstance(entry, dict):
+                        role = entry.get("role", "")
+                        content = str(entry.get("content", ""))
+                        dedup_key = f"{role}:{content[:50]}"
+                        if dedup_key in seen_content:
+                            continue
+                        seen_content.add(dedup_key)
+                        formatted.insert(0, f"[{role}] {content[:200]}")
+                        turn_count += 1
+                ctx_str = "\n".join(formatted)
+            else:
+                ctx_str = str(memory_context)[:600]
+            if ctx_str and room_for(f"Memory:\n{ctx_str}"):
+                fragments.append(commit(f"Memory:\n{ctx_str}"))
+
+        # ── TIER 4: Web context (1 sentence) ───────────────────────────
+        if web_context:
+            wc = web_context[:200].split(".")[0] + "." if "." in web_context[:200] else web_context[:200]
+            line = f"Web: {wc}"
+            if room_for(line):
+                fragments.append(commit(line))
+
+        return "\n".join(fragments)
+
+    def generate_self_talk(self, reason, user_input, teacher_fn=None):
+        """Generate metacognitive self-talk via language model generation.
+
+        When a teacher_fn is provided (e.g., agent.teacher_generate), uses the
+        LM to produce actual reasoning instead of fixed templates. Falls back
+        to hardcoded templates when teacher_fn is None or generation fails.
+
+        Args:
+            reason: Trigger reason ("low_confidence", "unfamiliar", "STOP_AND_THINK").
+            user_input: The user's current input for context.
+            teacher_fn: Optional callable(query) for LM-based generation.
+        """
+        if teacher_fn is not None:
+            # Build a reasoning prompt for the LM
+            reason_prompts = {
+                "low_confidence": (
+                    f"I am uncertain about: '{user_input[:100]}'. "
+                    "Let me reason step by step about what I know and what I don't know. "
+                    "I will consider my knowledge carefully."
+                ),
+                "unfamiliar": (
+                    f"This is unfamiliar territory: '{user_input[:100]}'. "
+                    "Let me think about what similar things I know and how I can reason from first principles. "
+                    "I should be careful and curious."
+                ),
+                "STOP_AND_THINK": (
+                    f"I need to pause and think deeply about: '{user_input[:100]}'. "
+                    "Let me consider multiple perspectives, weigh evidence, and reason about the best approach. "
+                    "What do I know? What am I unsure about? What should I ask?"
+                ),
+            }
+            prompt = reason_prompts.get(reason)
+            if prompt:
+                try:
+                    self_talk = teacher_fn(prompt, temperature=0.8, max_tokens=80)
+                    if self_talk and len(self_talk) > 10:
+                        # Prefix with a metacognitive framing
+                        self_talk = self_talk.strip().rstrip(".!") + "."
+                        return f"[self-talk] {self_talk}"
+                except Exception:
+                    pass  # Fall through to hardcoded templates
+
+        # Fallback: hardcoded templates (same as before)
         if reason == "low_confidence":
             return f"I'm not very confident about this. I should think carefully about '{user_input[:50]}' and draw from my knowledge."
         if reason == "unfamiliar":

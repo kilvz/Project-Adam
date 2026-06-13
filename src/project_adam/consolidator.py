@@ -2,24 +2,31 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-# Consolidation weights for the 6-step cycle
-_REPLAY_WEIGHT = 0.3      # Prioritized experience replay
-_PRIORITIZE_WEIGHT = 0.2  # RPE weighting
-_ABSTRACT_WEIGHT = 0.2    # Schema/skill abstraction
-_PRUNE_WEIGHT = 0.1       # Redundancy removal
-_WM_WEIGHT = 0.1          # World model update
-_PROCEDURAL_WEIGHT = 0.1  # Skill consolidation
+# Consolidation weights for the 8-step cycle (architecture Rev N)
+_REPLAY_WEIGHT = 0.25       # 1. Prioritized replay (RPE-weighted, interleave new+old)
+_TD_WEIGHT = 0.10           # 2. TD feature extraction
+_ABSTRACT_WEIGHT = 0.15     # 3a. Abstract patterns → schemata
+_DEVELOPMENTAL_WEIGHT = 0.05 # 3b. Developmental noise
+_HEBBIAN_WEIGHT = 0.10      # 3c. DiffMemory dual update (gradient + Hebbian)
+_PRUNE_WEIGHT = 0.10        # 4. Selectionist pruning (LRU + surprise + degenerate)
+_REENTRY_WEIGHT = 0.10      # 5. Reentry
+_WM_WEIGHT = 0.10           # 6. Bayesian world model update
+_PROCEDURAL_WEIGHT = 0.05   # 7. Procedural policy update
 
 
 class OfflineConsolidator:
     """
-    Implements the 6-step offline consolidation cycle from architecture.md:
-    1. Replay: sample episodes from memory
-    2. Prioritize: high-RPE events first (reward prediction error)
-    3. Abstract: compress repeated patterns into schemata/skills
-    4. Prune: remove redundant/noisy memories
-    5. Update world model: Bayesian update
-    6. Update procedural policies: offline RL from prioritized experiences
+    Implements the 8-step offline consolidation cycle (architecture Rev N):
+    1.  Prioritized replay (|RPE|-weighted, interleave new + old schemata)
+    2.  TD feature extraction
+    3a. Abstract repeated patterns → schemata (semantic memory)
+    3b. Developmental noise N(0, σ²) for structural variation
+    3c. DiffMemory update (gradient descent + Hebbian plasticity)
+    4.  Selectionist pruning (LRU + surprise-gated + degenerate ensemble)
+    5.  Reentry (patterns re-activate originating episodic traces)
+    6.  Bayesian world model update
+    7.  Procedural policy update
+    8.  Re-encode prune
     """
     
     def __init__(self, episodic_memory, semantic_memory, world_model=None,
@@ -36,51 +43,99 @@ class OfflineConsolidator:
         self._consolidation_count = 0
 
     # ========== STEP 1 & 2: REPLAY + PRIORITIZE ==========
+    def _sample_old_schemata(self, max_samples=5):
+        """Sample consolidated schemata for CLS interleaving (Rev N, step 1).
+
+        Retrieves old patterns from DiffMemory and semantic memory and
+        converts them to pseudo-episode format for interleaved replay.
+        """
+        schemata = []
+
+        if self.diffmemory is not None:
+            for p in self.diffmemory.patterns[-max_samples:]:
+                text = p.get("text", "")
+                if text:
+                    schemata.append({
+                        "text": text,
+                        "reward": 0.5,
+                        "rpe": 0.0,
+                        "td_features": None,
+                        "sfl_q": 0.5,
+                        "enc_sparsity": 0.0,
+                        "_source": "diffmemory",
+                    })
+
+        if self.semantic is not None:
+            for sid, schema in list(self.semantic.schemas.items())[-max_samples:]:
+                text = " ".join(schema.get("facts", []))[:200]
+                if text:
+                    schemata.append({
+                        "text": text,
+                        "reward": 0.4 + 0.2 * schema.get("observed_count", 1),
+                        "rpe": 0.0,
+                        "td_features": None,
+                        "sfl_q": 0.5,
+                        "enc_sparsity": 0.0,
+                        "_source": "semantic",
+                    })
+
+        return schemata
+
     def _td_replay_prioritized(self, episodes):
         """
-        STEP 1 & 2 (combined): Prioritized experience replay.
-        
-        Sample high-RPE episodes and re-run TD learning on them.
-        This allows offline learning from surprising events.
+        STEP 1 & 2 (combined): Prioritized experience replay (Rev N, step 1).
+
+        Interleaves new high-RPE episodes with old consolidated schemata
+        to prevent catastrophic forgetting (CLS). The replay mixture is
+        ~50% new, ~50% old by default.
         """
         if self.td_core is None or not episodes:
             return
-        
-        # Filter episodes with RPE data
+
         replay_candidates = [
-            e for e in episodes 
+            e for e in episodes
             if e.get("rpe") is not None and e.get("reward") is not None
         ]
-        
+
         if not replay_candidates:
             return
-        
-        # PRIORITIZE: Sort by absolute RPE (descending)
-        # High RPE = surprising events = most educational
+
         replay_candidates.sort(
             key=lambda e: abs(e.get("rpe", 0)),
             reverse=True
         )
-        
-        # Extract features from top replay episodes
-        top_k = min(10, len(replay_candidates))
-        total_rpe = 0.0
 
-        for ep in replay_candidates[:top_k]:
+        top_k = min(10, len(replay_candidates))
+
+        # CLS interleaving: mix new episodes with old schemata
+        old_schemata = self._sample_old_schemata(max_samples=top_k)
+        interleaved = []
+        new_idx, old_idx = 0, 0
+        while new_idx < top_k or old_idx < len(old_schemata):
+            if new_idx < top_k:
+                interleaved.append(replay_candidates[new_idx])
+                new_idx += 1
+            if old_idx < len(old_schemata):
+                interleaved.append(old_schemata[old_idx])
+                old_idx += 1
+
+        total_rpe = 0.0
+        for ep in interleaved:
             features = self._extract_td_features(ep)
             reward = ep.get("reward", 0.0) * _REPLAY_WEIGHT
-
-            # Re-run TD learning with prioritized weight
             rpe = self.td_core.update(reward, features)
             total_rpe += abs(rpe)
-            
             logger.debug(
-                f"[consolidate-replay] episode={ep.get('text', '')[:50]}... "
+                f"[consolidate-replay] src={ep.get('_source', 'new')} "
+                f"text={ep.get('text', '')[:50]}... "
                 f"reward={reward:.3f} rpe={rpe:.3f}"
             )
-        
-        avg_rpe = total_rpe / max(top_k, 1)
-        logger.info(f"[consolidate] Replayed {top_k} episodes (avg_rpe={avg_rpe:.3f})")
+
+        avg_rpe = total_rpe / max(len(interleaved), 1)
+        logger.info(
+            f"[consolidate] Replayed {len(interleaved)} items "
+            f"({top_k} new + {len(old_schemata)} old) avg_rpe={avg_rpe:.3f}"
+        )
     
     def _extract_td_features(self, episode):
         """Extract TD-learnable features from an episode for replay.
@@ -229,10 +284,12 @@ class OfflineConsolidator:
         scored.sort(key=lambda x: x[0], reverse=True)
         high_novelty = [e for _, _, e in scored[:10]]
         texts = [e["text"][:200] for e in high_novelty]
+        # Cross-index: episode texts for reentry (Rev N step 5)
+        episode_ids = [[e.get("text", "")[:100]] for e in high_novelty]
         if self.embedder:
             try:
                 embs = self.embedder.encode(texts, convert_to_numpy=True)
-                self.diffmemory.store(embs, texts=texts)
+                self.diffmemory.store(embs, texts=texts, episode_ids=episode_ids)
                 logger.debug(
                     "[consolidate-diffmemory] Stored %d patterns (novelty-weighted)",
                     len(texts),
@@ -342,8 +399,8 @@ class OfflineConsolidator:
     # ========== MAIN CONSOLIDATION ENTRY POINT ==========
     def merge_episodes(self):
         """
-        Execute the full 6-step offline consolidation cycle.
-        
+        Execute the full 8-step offline consolidation cycle (architecture Rev N).
+
         This should be triggered when:
         - Metacognitive controller decides it's time (e.g., confidence low)
         - After N interactions (e.g., every 50)
@@ -352,48 +409,122 @@ class OfflineConsolidator:
         episodes = list(self.episodic.episodes)
         if not episodes:
             return
-        
+
         self._consolidation_count += 1
         logger.info(f"\n{'='*60}")
-        logger.info(f"[CONSOLIDATION #{self._consolidation_count}] Starting 6-step cycle")
+        logger.info(f"[CONSOLIDATION #{self._consolidation_count}] Starting 8-step cycle")
         logger.info(f"{'='*60}")
-        
-        # ===== STEP 1 & 2: REPLAY + PRIORITIZE =====
-        logger.info("[Step 1-2] Prioritized experience replay...")
+
+        # ===== STEP 1 & 2: REPLAY + PRIORITIZE + TD =====
+        logger.info("[Step 1-2] Prioritized experience replay (|RPE|-weighted)...")
         self._td_replay_prioritized(episodes)
-        
-        # ===== STEP 3: ABSTRACT =====
-        logger.info("[Step 3] Abstracting repeated patterns into skills...")
+
+        # ===== STEP 3a: ABSTRACT → SCHEMATA =====
+        logger.info("[Step 3a] Abstracting repeated patterns into schemata...")
         self._abstract_to_skills(episodes)
+
+        # ===== STEP 3b: DEVELOPMENTAL NOISE (Rev N) =====
+        logger.info("[Step 3b] Applying developmental noise...")
+        self._apply_developmental_noise()
+
+        # ===== STEP 3c: DIFFMEMORY UPDATE (gradient + Hebbian) =====
+        logger.info("[Step 3c] Updating DiffMemory (gradient + Hebbian)...")
         self._update_diffmemory(episodes)
         if self.diffmemory is not None:
             self.diffmemory.consolidate()
-        
-        # ===== STEP 4: PRUNE =====
-        logger.info("[Step 4] Pruning redundant memories...")
+
+        # ===== STEP 4: SELECTIONIST PRUNING =====
+        logger.info("[Step 4] Selectionist pruning (LRU + surprise + degenerate)...")
         self._prune_memories()
-        # Refresh snapshot so later steps see the pruned list (B-C9)
+        compressed = self.episodic.compress_sequences()
+        if compressed:
+            logger.info("[Step 4b] Temporal compression: merged %d repeated sequences", compressed)
         episodes = list(self.episodic.episodes)
-        
-        # ===== STEP 5: UPDATE WORLD MODEL =====
-        logger.info("[Step 5] Updating world model...")
+
+        # ===== STEP 5: REENTRY (Rev N) =====
+        logger.info("[Step 5] Reentry: DiffMemory patterns → re-activate episodic traces...")
+        self._reentry_step(episodes)
+
+        # ===== STEP 6: BAYESIAN WORLD MODEL UPDATE =====
+        logger.info("[Step 6] Updating world model...")
         self._update_world_model(episodes)
-        
-        # ===== STEP 6: UPDATE PROCEDURAL =====
-        logger.info("[Step 6] Updating procedural policies...")
+
+        # ===== STEP 7: PROCEDURAL POLICY UPDATE =====
+        logger.info("[Step 7] Updating procedural policies...")
         self._update_procedural_policies(episodes)
-        
-        # ===== BONUS: DISTILLATION & CLUSTERING =====
+
+        # ===== STEP 8: RE-ENCODE PRUNE =====
+        logger.info("[Step 8] Re-encode prune...")
+        if self.diffmemory is not None:
+            self.diffmemory._reencode_prune()
+
+        # ===== BONUS: DISTILLATION, CLUSTERING & PREDICTOR TRAINING =====
         logger.info("[Bonus] Distilling cross-user patterns...")
         self._distill_cross_user_patterns()
         self._cluster_patterns(episodes)
-        
+        if self.world_model is not None:
+            loss = self.world_model.train_outcome_predictor()
+            if loss > 0:
+                logger.debug("[bonus] Outcome predictor trained: loss=%.4f", loss)
+
         # ===== CLEANUP =====
         if self.td_core is not None:
             self.td_core.reset()
-        
-        # ===== SEMANTIC CONSOLIDATION =====
+
         self.semantic.consolidate()
-        
+
         logger.info(f"[CONSOLIDATION #{self._consolidation_count}] Complete!")
         logger.info(f"{'='*60}\n")
+
+    def _apply_developmental_noise(self):
+        """Step 3b: N(0, σ²) perturbations to create structural variation.
+        
+        Applied to all neural components that support noise injection.
+        Creates degenerate trajectories that are then pruned in step 4.
+        """
+        if self.diffmemory is not None:
+            self.diffmemory._add_developmental_noise(std=0.005)
+
+    def _reentry_step(self, episodes):
+        """Step 5: DiffMemory patterns re-activate originating episodic traces.
+
+        Uses episode_ids cross-index (Rev N) for precise re-activation.
+        Falls back to text-similarity search for patterns stored before
+        the cross-index was added.
+        """
+        if self.diffmemory is None or not episodes:
+            return
+        if not self.diffmemory.patterns:
+            return
+        try:
+            reentry_count = 0
+            for pattern in self.diffmemory.patterns[-10:]:
+                ep_ids = pattern.get("episode_ids", []) or []
+                if ep_ids:
+                    for ep_id in ep_ids:
+                        for ep in episodes:
+                            ep_text = ep.get("text", "")
+                            if ep_text and ep_text.startswith(ep_id):
+                                self.episodic.add(
+                                    f"[reentry] {ep_text[:100]}",
+                                    reward=min(1.0, ep.get("reward", 0.5) * 1.1),
+                                )
+                                reentry_count += 1
+                                break
+                else:
+                    # Fallback: text-similarity search for legacy patterns
+                    query_text = pattern.get("text", "")
+                    if not query_text or self.embedder is None:
+                        continue
+                    similar = self.episodic.search(query_text, k=3)
+                    for text, sim, reward in similar:
+                        if sim > 0.6:
+                            self.episodic.add(
+                                f"[reentry] {text[:100]}",
+                                reward=min(1.0, reward * 1.1),
+                            )
+                            reentry_count += 1
+            if reentry_count:
+                logger.debug("[reentry] Re-activated %d episodic traces", reentry_count)
+        except Exception:
+            logger.debug("[reentry] Error during reentry", exc_info=True)

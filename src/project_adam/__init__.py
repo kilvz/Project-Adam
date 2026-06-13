@@ -3,7 +3,7 @@ from .config import (DEVICE, MODEL_3B, MODEL_1_5B, MODEL_0_5B, BASE_MODEL,
                      BACKEND_CONFIG, HARDWARE_TIER, GPU_VRAM_GB, GPU_COMPUTE_CAP,
                      get_memory_dir, set_memory_dir,
                      load_config, setup_logging, get_4bit_config,
-                     SELF_PLAY_CONFIG, DIFFMEMORY_CONFIG,
+                      SELF_PLAY_CONFIG, DIFFMEMORY_CONFIG, SOMATIC_CONFIG,
                      get_generation_config, build_gen_kwargs)
 load_config()
 from .persona import Persona
@@ -25,6 +25,7 @@ from .rl_core import TDCore, ValueNetwork
 from .memory.diffmemory import DiffMemory
 from .self_play import SelfPlayLearner
 from .persona_manager import PersonaManager
+from .somatic import SomaticMarker
 from .world_model import WorldModel
 from .agent import CognitiveAgent
 
@@ -44,7 +45,7 @@ __all__ = [
     "BACKEND_CONFIG", "HARDWARE_TIER", "GPU_VRAM_GB", "GPU_COMPUTE_CAP",
     "get_memory_dir", "set_memory_dir",
     "load_config", "setup_logging",
-    "get_cached_agent", "SELF_PLAY_CONFIG", "DIFFMEMORY_CONFIG", "get_generation_config", "build_gen_kwargs",
+    "get_cached_agent", "SELF_PLAY_CONFIG", "DIFFMEMORY_CONFIG", "SOMATIC_CONFIG", "get_generation_config", "build_gen_kwargs",
     "Persona", "UserProfileManager",
     "SensoryEncoder", "VisionEncoder", "AudioEncoder", "TextEncoder",
     "WorkingMemory", "EpisodicMemory", "SemanticMemory",
@@ -53,5 +54,5 @@ __all__ = [
     "SFLModule", "MetacognitiveController", "WebSearch",
     "OfflineConsolidator", "ActionSelector", "TDCore", "ValueNetwork",
     "DiffMemory", "SelfPlayLearner", "PersonaManager",
-    "WorldModel", "CognitiveAgent",
+    "SomaticMarker", "WorldModel", "CognitiveAgent",
 ]

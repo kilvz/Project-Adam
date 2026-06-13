@@ -4,6 +4,48 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
+# ── Prospect-theoretic value function (architecture Rev E) ────────────
+# v(x) = x^α for gains, v(x) = -λ·(-x)^α for losses
+# α = 0.88 (diminishing sensitivity), λ = 2.25 (loss aversion)
+
+_ALPHA = 0.88
+_LAMBDA = 2.25
+
+
+def prospect_theoretic_value(x, reference_point=0.0):
+    """Prospect-theoretic value function v(x) with loss aversion.
+
+    Args:
+        x: Raw outcome (e.g., reward or RPE quantity).
+        reference_point: Deviation threshold (default 0.0). Values below
+                         reference are treated as losses.
+
+    Returns:
+        v(x) with diminishing sensitivity (α=0.88) and loss aversion (λ=2.25).
+    """
+    delta = x - reference_point
+    if delta >= 0:
+        return delta ** _ALPHA
+    return -_LAMBDA * (-delta) ** _ALPHA
+
+
+def probability_weight(p, gamma=0.65):
+    """Probability weighting function: w(p) = p^γ / (p^γ + (1-p)^γ)^{1/γ}.
+
+    Overweights small probabilities and underweights large ones,
+    matching Prospect Theory (Kahneman & Tversky 1979, 1992).
+    """
+    if p <= 0.0:
+        return 0.0
+    if p >= 1.0:
+        return 1.0
+    p_gamma = p ** gamma
+    q_gamma = (1.0 - p) ** gamma
+    return p_gamma / (p_gamma + q_gamma) ** (1.0 / gamma)
+
+
+# ── Key word lists for heuristic reward computation ──────────────────
+
 _POSITIVE_WORDS = {"love", "great", "amazing", "interesting", "cool", "nice",
     "beautiful", "wonderful", "thanks", "good", "excellent", "fantastic",
     "helpful", "perfect", "fun", "awesome", "brilliant", "fascinating"}
@@ -67,7 +109,7 @@ class TDCore:
             logits = self.actor_net(t).squeeze(0)
             return F.softmax(logits, dim=-1).numpy()
 
-    def update(self, reward, next_features, action_idx=None):
+    def update(self, reward, next_features, action_idx=None, reference_point=0.0):
         f_now = torch.as_tensor(next_features, dtype=torch.float32).unsqueeze(0)
 
         with self._lock:
@@ -82,7 +124,9 @@ class TDCore:
             with torch.no_grad():
                 v_s_prime = self.value_net(f_now).item()
 
-            td_error = reward + self.gamma * v_s_prime - v_s
+            # Prospect-theoretic RPE: v(R) + γ·V(s') - V(s)  (architecture Rev E)
+            v_reward = prospect_theoretic_value(reward, reference_point=reference_point)
+            td_error = v_reward + self.gamma * v_s_prime - v_s
             rpe = td_error.item()
             self.rpe_history.append(rpe)
             if len(self.rpe_history) > 100:
