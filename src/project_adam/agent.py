@@ -69,6 +69,8 @@ class CognitiveAgent:
         self.model_name = model_id if self.model is not None else None
         self.backend = BACKEND_CONFIG.get("mode", "local")
 
+        model_dtype = torch.float32
+        ht = HARDWARE_TIER
         if self.model is not None:
             self.model.eval()
             model_short = model_id.split("/")[-1].replace("-Instruct", "")
@@ -76,15 +78,9 @@ class CognitiveAgent:
             dt = time.time() - t0
             logger.info("Loaded %s: %s params in %ds", model_label, f"{sum(p.numel() for p in self.model.parameters()):,}", dt)
             model_dtype = self.model.dtype
-            enc_input_dim = 384
-            ht = HARDWARE_TIER
-            self.sensory_encoder = SensoryEncoder(input_dim=enc_input_dim, latent_dim=64, dtype=model_dtype, hardware_tier=ht).to(DEVICE)
         else:
             logger.warning("No local model loaded — using API backend only")
-            model_dtype = torch.float32
-            enc_input_dim = 384
-            ht = HARDWARE_TIER
-            self.sensory_encoder = SensoryEncoder(input_dim=enc_input_dim, latent_dim=64, dtype=model_dtype, hardware_tier=ht).to(DEVICE)
+        self.sensory_encoder = SensoryEncoder(input_dim=384, latent_dim=64, dtype=model_dtype, hardware_tier=ht).to(DEVICE)
 
         if HARDWARE_TIER in ("mid", "high"):
             from .encoder import VisionEncoder, AudioEncoder
@@ -172,10 +168,10 @@ class CognitiveAgent:
             self.procedural_memory.set_embedder(self.episodic_memory.embedder)
 
         self.text_encoder = TextEncoder(
-            input_dim=768, latent_dim=128, dtype=model_dtype,
+            input_dim=384, latent_dim=128, dtype=model_dtype,
             hardware_tier=ht,
         ).to(DEVICE) if DEVICE else TextEncoder(
-            input_dim=768, latent_dim=128, dtype=model_dtype,
+            input_dim=384, latent_dim=128, dtype=model_dtype,
             hardware_tier=ht,
         )
 
@@ -196,6 +192,7 @@ class CognitiveAgent:
         self.user_profiles = UserProfileManager()
         self.consolidator.user_profiles = self.user_profiles
         self.current_profile = None
+        self._current_user = ""
 
         self.self_play = None
         if SELF_PLAY_CONFIG.get("enabled"):
@@ -234,6 +231,15 @@ class CognitiveAgent:
         sfl_q = self.sfl_module.q_history[-1] if self.sfl_module.q_history else 0.0
         enc_sparsity = 0.0
         enc_complexity = 0.0
+        text_complexity = 0.0
+        if hasattr(self, 'text_encoder') and self.episodic_memory.embedder is not None:
+            emb = self.episodic_memory.encode(user_input)
+            if emb.shape[-1] == self.text_encoder.encoder[0].in_features:
+                with torch.no_grad():
+                    x_t = torch.as_tensor(emb, dtype=torch.float32, device=DEVICE).unsqueeze(0)
+                    x_t = x_t.to(dtype=next(self.text_encoder.parameters()).dtype)
+                    _, vae_loss = self.text_encoder.forward(x_t)
+                    text_complexity = float(vae_loss)
         if hasattr(self, 'sensory_encoder') and self.episodic_memory.embedder is not None:
             emb = self.episodic_memory.encode(user_input)
             if emb.shape[-1] == self.sensory_encoder.encoder[0].in_features:
@@ -248,7 +254,7 @@ class CognitiveAgent:
             results = self.semantic_memory.retrieve(user_input, k=1)
             if results:
                 sem_confidence = float(results[0][2])
-        return [sentiment, engagement, interaction_norm, topic_count, sfl_q, enc_sparsity, sem_confidence], enc_complexity
+        return [sentiment, engagement, interaction_norm, topic_count, sfl_q, enc_sparsity, sem_confidence], enc_complexity, text_complexity
 
     def chat(self, user_input, token_callback=None):
         self.working_memory.add("user", user_input)
@@ -318,7 +324,7 @@ class CognitiveAgent:
 
         reward = _TDCore.compute_reward(user_input, self.current_profile, self.episodic_memory.embedder)
 
-        td_features, enc_complexity = self._build_td_features(user_input, reward)
+        td_features, enc_complexity, text_complexity = self._build_td_features(user_input, reward)
         rpe = self.td_core.update(reward, td_features)
 
         if self.episodic_memory.episodes:
@@ -326,6 +332,7 @@ class CognitiveAgent:
                 "rpe": rpe,
                 "enc_sparsity": td_features[5],
                 "enc_complexity": enc_complexity,
+                "text_complexity": text_complexity,
             })
 
         if self.episodic_memory.embedder is not None:
@@ -341,6 +348,7 @@ class CognitiveAgent:
                     if self.current_profile is not None:
                         self.current_profile["last_latent_z"] = latent_z_list[:5]
                         self.current_profile["last_latent_loss"] = round(loss_val, 4)
+                        self.current_profile["text_complexity"] = round(text_complexity, 4)
 
         features = self._build_sfl_features(user_input)
         f_t = torch.as_tensor(features, dtype=torch.float32, device=DEVICE)
@@ -426,9 +434,8 @@ class CognitiveAgent:
         self._update_rule_weights(reward)
 
         self.metacognitive.record_outcome(used_search, reward=reward)
-        if self.metacognitive.recent_rewards:
-            avg_conf = sum(self.metacognitive.recent_rewards) / len(self.metacognitive.recent_rewards)
-            self.metacognitive.should_search(abs(avg_conf))
+        if confidence is not None:
+            self.metacognitive.should_search(confidence)
         self.metacognitive.learn(reward)
 
         if self.current_profile is not None:

@@ -111,6 +111,62 @@ class ActionSelector:
         avg_uncertainty = sum(uncertainties) / len(uncertainties)
         return {"score": avg_score, "uncertainty": avg_uncertainty, "n": len(scores)}
 
+    def _tree_search(self, user_input, depth=3, simulations=5):
+        """Monte Carlo tree search through world model states.
+
+        Expands a search tree by sampling entity states from the world model
+        and simulating rollouts to estimate trajectory values.
+        """
+        if self.world_model is None:
+            return None
+        entities = re.findall(r'\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\b', user_input)
+        if not entities:
+            return None
+
+        import random
+        node_values = {}
+        total_value = 0.0
+        total_uncertainty = 0.0
+        visited = set()
+
+        for _ in range(simulations):
+            path_value = 0.0
+            selected = random.sample(entities, min(len(entities), depth))
+            for e in selected:
+                e_lower = e.lower()
+                if e_lower in visited:
+                    continue
+                visited.add(e_lower)
+                current = self.world_model.query(e_lower, "sentiment")
+                if not current:
+                    continue
+                pred = self.world_model.predict_transition(e_lower, "sentiment")
+                if pred is not None:
+                    mean_delta, delta_uncertainty = pred
+                    rollout_val = mean_delta - delta_uncertainty * 0.5
+                    node_values[e_lower] = rollout_val
+                    path_value += rollout_val
+                    total_uncertainty += delta_uncertainty
+                sim_val = self.world_model.simulate(e_lower, "sentiment", 0.0)
+                if sim_val != 0.0:
+                    node_values[e_lower] = node_values.get(e_lower, 0) + sim_val * 0.1
+            total_value += path_value / max(len(selected), 1)
+
+        if not node_values:
+            return None
+
+        avg_value = total_value / simulations
+        avg_uncertainty = total_uncertainty / max(len(visited), 1)
+        best_entity = max(node_values, key=node_values.get)
+        worst_entity = min(node_values, key=node_values.get)
+        return {
+            "best": best_entity,
+            "worst": worst_entity,
+            "score": round(avg_value, 3),
+            "uncertainty": round(avg_uncertainty, 3),
+            "spread": round(node_values.get(best_entity, 0) - node_values.get(worst_entity, 0), 3),
+        }
+
     def _consult_world_model(self, user_input):
         if self.world_model is None:
             return None
@@ -158,6 +214,19 @@ class ActionSelector:
         else:
             traj_score = None
             traj_uncertainty = None
+
+        tree_data = self._tree_search(user_input)
+        if tree_data is not None:
+            if traj_score is None:
+                traj_score = tree_data["score"]
+                traj_uncertainty = tree_data["uncertainty"]
+            else:
+                traj_score = (traj_score + tree_data["score"]) / 2
+                traj_uncertainty = (traj_uncertainty + tree_data["uncertainty"]) / 2
+            if tree_data["spread"] > 0.5 and meta_action == "proceed":
+                meta_action = "EXPLORE"
+                self._last_meta_action = "EXPLORE"
+
         if traj_score is not None and traj_score < -0.1 and meta_action == "proceed":
             meta_action = "STOP_AND_THINK"
             self._last_meta_action = "STOP_AND_THINK"

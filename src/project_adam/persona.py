@@ -16,17 +16,28 @@ class Persona:
         self.inquiry_spiral = ""
         self.philosophy = ""
         self.voice_traits = ""
+        self._size_tier = "medium"
         self._load()
 
-    _MAX_SIZE = 28 * 1024
+    _MAX_SIZES = {"tiny": 4096, "small": 8192, "medium": 16384, "large": 28672, "xlarge": 65536}
+    _MAX_SIZE = 28672
 
     def _load(self):
         if not self.path.exists():
             self.raw = ""
             return
         self.raw = self.path.read_text(encoding="utf-8")
-        if len(self.raw.encode("utf-8")) > self._MAX_SIZE:
+        raw_bytes = len(self.raw.encode("utf-8"))
+        # 5-level size guard: clamp to nearest tier
+        if raw_bytes > self._MAX_SIZE:
             self.raw = self.raw[:self._MAX_SIZE]
+        # Tag the size tier
+        for tier, limit in sorted(self._MAX_SIZES.items(), key=lambda x: x[1]):
+            if raw_bytes <= limit:
+                self._size_tier = tier
+                break
+        else:
+            self._size_tier = "xlarge"
         self._extract_essence()
         self._extract_sections()
 

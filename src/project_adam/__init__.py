@@ -22,6 +22,9 @@ from .search import WebSearch
 from .consolidator import OfflineConsolidator
 from .selector import ActionSelector
 from .rl_core import TDCore, ValueNetwork
+from .memory.diffmemory import DiffMemory
+from .self_play import SelfPlayLearner
+from .persona_manager import PersonaManager
 from .world_model import WorldModel
 from .agent import CognitiveAgent
 
@@ -49,5 +52,6 @@ __all__ = [
     "LanguageInterface",
     "SFLModule", "MetacognitiveController", "WebSearch",
     "OfflineConsolidator", "ActionSelector", "TDCore", "ValueNetwork",
+    "DiffMemory", "SelfPlayLearner", "PersonaManager",
     "WorldModel", "CognitiveAgent",
 ]
