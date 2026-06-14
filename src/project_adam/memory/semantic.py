@@ -75,7 +75,7 @@ class SemanticMemory:
         return self.embedder.encode(text, convert_to_numpy=True)
 
     def _cosine(self, a, b):
-        if a is None or b is None:
+        if a is None or b is None or a.shape[-1] != b.shape[-1]:
             return 0.0
         return float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-8))
 

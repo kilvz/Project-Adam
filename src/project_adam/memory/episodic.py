@@ -57,7 +57,7 @@ class EpisodicMemory:
                 match_sim = _COMPRESSION_SIM
                 for i, ep in enumerate(self.episodes):
                     ep_emb = ep.get("emb")
-                    if ep_emb is not None and ep_emb.size > 0:
+                    if ep_emb is not None and ep_emb.shape[-1] == new_emb.shape[-1]:
                         sim = float(new_emb @ ep_emb / (np.linalg.norm(new_emb) * np.linalg.norm(ep_emb) + 1e-8))
                         if sim > match_sim:
                             match_sim = sim
@@ -114,7 +114,7 @@ class EpisodicMemory:
                 if username and ep.get("username") != username:
                     continue
                 ep_emb = ep.get("emb")
-                if ep_emb is None or ep_emb.size == 0:
+                if ep_emb is None or ep_emb.shape[-1] != q_emb.shape[-1]:
                     continue
                 sim = float(q_emb @ ep_emb / (np.linalg.norm(q_emb) * np.linalg.norm(ep_emb) + 1e-8))
                 scored.append((ep["text"], sim, ep.get("reward", 0)))
