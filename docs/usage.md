@@ -39,6 +39,24 @@ python3 -m project_adam --voice
 
 Requires: `pip install faster-whisper edge-tts miniaudio sounddevice`
 
+## Daemon Mode (Recommended)
+
+```bash
+python3 -m project_adam --daemon
+# → http://localhost:8765
+```
+
+Starts a persistent API daemon with:
+- FastAPI server on port 8765
+- Background self-play learning loop (every 120s)
+- Background idle consolidation (every 300s)
+- MCP SSE transport at `/mcp/sse`
+
+Custom model at startup:
+```bash
+python3 -m project_adam --daemon --load-model Qwen/Qwen2.5-1.5B-Instruct
+```
+
 ## API Server
 
 ```bash
@@ -54,8 +72,9 @@ See [API docs](api.md) for endpoints.
 python3 -m project_adam --mcp
 ```
 
-Starts an MCP stdio server exposing 13 tools for external AI integration:
-query knowledge, teach episodes, consolidate, switch personas, control self-play.
+Starts an MCP stdio server exposing 15 tools for external AI integration:
+query knowledge, teach episodes, consolidate, switch personas, control self-play,
+load/switch models.
 Requires: `pip install mcp>=1.27.0`
 
 ## Backend Modes
@@ -76,6 +95,18 @@ Model size options in `config.yaml`:
 | Qwen2.5-3B 4-bit | ~2.1 GB | ~0.8 tok/s | Best |
 | Qwen2.5-1.5B 4-bit | ~0.8 GB | ~5 tok/s | Good |
 | Qwen2.5-0.5B fp16 | ~1 GB | ~10 tok/s | Okay |
+
+The backend model can be switched at runtime via MCP:
+
+```bash
+# From any MCP client:
+adam_load_model(model_name="Qwen/Qwen2.5-3B-Instruct")
+adam_model_status()
+# → {"model_name": "Qwen/Qwen2.5-3B-Instruct", "status": "ready", "error": null}
+```
+
+While loading, chat requests return `"My model is currently loading..."`.
+Memory-only tools (teaching, querying, consolidation) work regardless of model state.
 
 ### API Mode
 

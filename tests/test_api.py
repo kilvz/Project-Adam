@@ -12,6 +12,10 @@ def mock_agent():
     agent = MagicMock()
     agent.chat.return_value = "Hello from Adam."
     agent._current_user = None
+    agent.model_name = None
+    agent._model_status = "ready"
+    agent._model_error = None
+    agent.load_model.return_value = {"status": "ok", "model_name": "Qwen/Qwen2.5-0.5B-Instruct"}
 
     agent.user_profiles.profiles = {
         "Alice": {
@@ -203,6 +207,58 @@ class TestV1OpenAICompatible:
         assert data["object"] == "list"
         assert len(data["data"]) >= 1
         assert data["data"][0]["id"] == "adam-cognet"
+        assert data["data"][0]["status"] == "ready"
+
+    def test_chat_loading_status_returns_friendly_message(self, mock_agent):
+        from unittest.mock import PropertyMock
+        type(mock_agent)._model_status = PropertyMock(return_value="loading")
+        with TestClient(app) as client:
+            resp = client.post("/v1/chat/completions", json={
+                "model": "adam-cognet",
+                "messages": [{"role": "user", "content": "hello"}],
+            })
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "currently loading" in data["choices"][0]["message"]["content"]
+
+    def test_chat_error_status_returns_friendly_message(self, mock_agent):
+        from unittest.mock import PropertyMock
+        type(mock_agent)._model_status = PropertyMock(return_value="error")
+        mock_agent._model_error = "CUDA out of memory"
+        with TestClient(app) as client:
+            resp = client.post("/v1/chat/completions", json={
+                "model": "adam-cognet",
+                "messages": [{"role": "user", "content": "hello"}],
+            })
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "CUDA out of memory" in data["choices"][0]["message"]["content"]
+
+    def test_legacy_chat_loading_status(self, mock_agent):
+        from unittest.mock import PropertyMock
+        type(mock_agent)._model_status = PropertyMock(return_value="loading")
+        with TestClient(app) as client:
+            resp = client.post("/chat", json={"message": "hello"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "currently loading" in data["reply"]
+
+    def test_model_status_endpoint(self, mock_agent):
+        with TestClient(app) as client:
+            resp = client.get("/v1/models/status")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "model_name" in data
+        assert "status" in data
+        assert data["status"] == "ready"
+
+    def test_load_model_endpoint(self, mock_agent):
+        with TestClient(app) as client:
+            resp = client.post("/v1/models/load", json={"model_id": "Qwen/Qwen2.5-0.5B-Instruct"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "status" in data
+        assert data["status"] == "ok"
 
     def test_chat_completions(self, mock_agent):
         with TestClient(app) as client:

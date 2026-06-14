@@ -5,10 +5,10 @@ import asyncio
 
 
 class TestMCPToolRegistration:
-    def test_at_least_13_tools_registered(self):
+    def test_at_least_15_tools_registered(self):
         from project_adam.mcp_server import mcp
         tools = asyncio.run(mcp.list_tools())
-        assert len(tools) >= 13
+        assert len(tools) >= 15
 
     def test_all_required_tools_present(self):
         from project_adam.mcp_server import mcp
@@ -18,7 +18,7 @@ class TestMCPToolRegistration:
                      'adam_teach_skill', 'adam_consolidate', 'adam_self_play',
                      'adam_query_knowledge', 'adam_explain_entity', 'adam_get_status',
                      'adam_list_personas', 'adam_get_persona', 'adam_switch_persona',
-                     'adam_generate_persona']
+                     'adam_generate_persona', 'adam_load_model', 'adam_model_status']
         for name in required:
             assert name in names, f"Missing tool: {name}"
 
@@ -57,7 +57,8 @@ class TestMCPAgentRouting:
         with open('src/project_adam/mcp_server.py') as f:
             src = f.read()
         write_tools = ['adam_teach', 'adam_teach_fact', 'adam_teach_skill',
-                        'adam_consolidate', 'adam_self_play', 'adam_switch_persona']
+                        'adam_consolidate', 'adam_self_play', 'adam_switch_persona',
+                        'adam_load_model']
         for tool in write_tools:
             assert tool in src, f"Write tool {tool} not found in mcp_server.py"
 
@@ -66,6 +67,7 @@ class TestMCPAgentRouting:
             src = f.read()
         read_tools = ['adam_query_knowledge', 'adam_explain_entity',
                        'adam_get_status', 'adam_list_personas',
-                       'adam_get_persona', 'adam_generate_persona']
+                       'adam_get_persona', 'adam_generate_persona',
+                       'adam_model_status']
         for tool in read_tools:
             assert tool in src, f"Read tool {tool} not found in mcp_server.py"

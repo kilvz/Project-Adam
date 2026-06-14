@@ -29,6 +29,26 @@ def get_agent():
     return get_cached_agent()
 
 
+def _error_stream(message: str):
+    """Return a streaming response with a single error message."""
+    async def event_stream():
+        yield f"data: {json.dumps({'token': message})}\n\n"
+        yield "data: [DONE]\n\n"
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+def _completions_error_stream(req, message: str):
+    """Return an OpenAI-compatible SSE stream with a single error message."""
+    chat_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+    created = int(time.time())
+    async def event_stream():
+        yield f"data: {json.dumps({'id': chat_id, 'object': 'chat.completion.chunk', 'created': created, 'model': req.model, 'choices': [{'index': 0, 'delta': {'role': 'assistant'}, 'finish_reason': None}]})}\n\n"
+        yield f"data: {json.dumps({'id': chat_id, 'object': 'chat.completion.chunk', 'created': created, 'model': req.model, 'choices': [{'index': 0, 'delta': {'content': message}, 'finish_reason': None}]})}\n\n"
+        yield f"data: {json.dumps({'id': chat_id, 'object': 'chat.completion.chunk', 'created': created, 'model': req.model, 'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}]})}\n\n"
+        yield "data: [DONE]\n\n"
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
 class ChatRequest(BaseModel):
     message: str
     user_id: str = ""
@@ -68,6 +88,10 @@ def health():
 def chat(req: ChatRequest):
     try:
         agent = get_agent()
+        if agent._model_status == "loading":
+            return ChatResponse(reply="My model is currently loading. Please wait a moment and try again.")
+        if agent._model_status == "error":
+            return ChatResponse(reply=f"My model encountered an error: {agent._model_error}")
         reply = agent.chat(req.message)
         user = agent._current_user if hasattr(agent, "_current_user") else None
         return ChatResponse(reply=reply, user_id=user or req.user_id)
@@ -78,6 +102,10 @@ def chat(req: ChatRequest):
 @app.post("/chat/stream")
 def chat_stream(req: ChatRequest):
     agent = get_agent()
+    if agent._model_status == "loading":
+        return _error_stream("My model is currently loading. Please wait a moment and try again.")
+    if agent._model_status == "error":
+        return _error_stream(f"My model encountered an error: {agent._model_error}")
     q = queue.Queue()
 
     def token_callback(tok):
@@ -114,14 +142,16 @@ def chat_stream(req: ChatRequest):
 
 @app.get("/v1/models")
 def list_models():
+    agent = get_agent()
     return {
         "object": "list",
         "data": [
             {
-                "id": MODEL_ID,
+                "id": agent.model_name or MODEL_ID,
                 "object": "model",
                 "created": int(time.time()),
                 "owned_by": "project_adam",
+                "status": agent._model_status,
             }
         ],
     }
@@ -131,6 +161,27 @@ def list_models():
 def chat_completions(req: ChatCompletionRequest):
     agent = get_agent()
     user_text = req.messages[-1].content if req.messages else ""
+
+    if agent._model_status == "loading":
+        msg = "My model is currently loading. Please wait a moment and try again."
+        if req.stream:
+            return _completions_error_stream(req, msg)
+        return ChatCompletionResponse(
+            id=f"chatcmpl-{uuid.uuid4().hex[:12]}",
+            created=int(time.time()),
+            model=req.model,
+            choices=[{"index": 0, "message": {"role": "assistant", "content": msg}, "finish_reason": "stop"}],
+        )
+    if agent._model_status == "error":
+        msg = f"My model encountered an error: {agent._model_error}"
+        if req.stream:
+            return _completions_error_stream(req, msg)
+        return ChatCompletionResponse(
+            id=f"chatcmpl-{uuid.uuid4().hex[:12]}",
+            created=int(time.time()),
+            model=req.model,
+            choices=[{"index": 0, "message": {"role": "assistant", "content": msg}, "finish_reason": "stop"}],
+        )
 
     if req.stream:
         return _chat_completions_stream(agent, user_text, req)
@@ -185,6 +236,40 @@ def _chat_completions_stream(agent, user_text, req):
             yield f"data: {json.dumps({'id': chat_id, 'object': 'chat.completion.chunk', 'created': created, 'model': req.model, 'choices': [{'index': 0, 'delta': {'content': tok}, 'finish_reason': None}]})}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+# ── Model Management Endpoints ──────────────────────────────────────────
+
+
+class LoadModelRequest(BaseModel):
+    model_id: str
+
+
+@app.post("/v1/models/load")
+def load_model(req: LoadModelRequest):
+    """Switch the backend LLM to a different model.
+
+    Accepts HuggingFace model IDs or local paths.
+    While loading, chat endpoints return a friendly "model loading" message.
+    """
+    agent = get_agent()
+    result = agent.load_model(req.model_id)
+    return result
+
+
+@app.get("/v1/models/status")
+def model_status():
+    """Get the current backend model's state.
+
+    Returns model_name, status ("ready"/"loading"/"unloaded"/"error"),
+    and optional error message.
+    """
+    agent = get_agent()
+    return {
+        "model_name": agent.model_name or "(none)",
+        "status": agent._model_status,
+        "error": agent._model_error,
+    }
 
 
 @app.get("/users")

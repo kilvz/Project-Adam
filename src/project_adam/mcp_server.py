@@ -337,6 +337,41 @@ def adam_self_play(action: str = "status") -> dict:
     return agent.toggle_self_play(action)
 
 
+# ── Model Management Tools ────────────────────────────────────────────
+
+
+@mcp.tool(description="Load or switch Adam's backend language model. Unloads current, loads new with 4-bit quantization and LoRA.")
+def adam_load_model(model_name: str) -> dict:
+    """Switch Adam's backend LLM to a different model.
+
+    Args:
+        model_name: HuggingFace model ID (e.g. 'Qwen/Qwen2.5-1.5B-Instruct')
+                    or local path to a model directory.
+
+    Returns:
+        Dict with status ("ok" or "error"), model_name, and optional error message.
+        While loading, chat/API requests return a friendly "model loading" message.
+    """
+    agent = _get_agent()
+    return agent.load_model(model_name)
+
+
+@mcp.tool(description="Get the current backend model status (loaded/loading/error).")
+def adam_model_status() -> dict:
+    """Get the current backend model's status.
+
+    Returns:
+        Dict with model_name, status ("ready"/"loading"/"unloaded"/"error"),
+        and optional error message.
+    """
+    agent = _get_agent()
+    return {
+        "model_name": agent.model_name or "(none)",
+        "status": agent._model_status,
+        "error": agent._model_error,
+    }
+
+
 # ── Persona Management Tools ─────────────────────────────────────────
 
 

@@ -70,6 +70,9 @@ class CognitiveAgent:
 
         self.model_name = model_id if self.model is not None else None
         self.backend = BACKEND_CONFIG.get("mode", "local")
+        self._model_lock = _threading.Lock()
+        self._model_status = "ready" if self.model is not None else "unloaded"
+        self._model_error = None
 
         model_dtype = torch.float32
         ht = HARDWARE_TIER
@@ -321,6 +324,11 @@ class CognitiveAgent:
         return [sentiment, engagement, interaction_norm, topic_count, sfl_q, enc_sparsity, sem_confidence], enc_complexity, text_complexity
 
     def chat(self, user_input, token_callback=None):
+        with self._model_lock:
+            if self._model_status == "loading":
+                return "My model is currently loading. Please wait a moment and try again."
+            if self._model_status == "error":
+                return f"My model encountered an error: {self._model_error}. Use adam_load_model to switch to a different model."
         self.working_memory.add("user", user_input)
         self.working_memory.set_goal("understand the user and respond thoughtfully")
 
@@ -909,6 +917,90 @@ class CognitiveAgent:
         with torch.no_grad():
             out = self.model.generate(**inputs, **gen_kwargs)
         return self.tokenizer.decode(out[0], skip_special_tokens=True).strip()
+
+    def load_model(self, model_id):
+        """Switch the backend LLM to a different model.
+
+        Unloads the current model, loads the new one with 4-bit quantization,
+        re-wraps with LoRA if PEFT is available, and updates all references
+        (LanguageInterface, tokenizer, etc.).
+
+        Args:
+            model_id: HuggingFace model ID or local path.
+
+        Returns:
+            Dict with status ("ok" or "error"), model_name, and optional error.
+        """
+        with self._model_lock:
+            self._model_status = "loading"
+            self._model_error = None
+
+        load_t0 = time.time()
+        old_model = self.model
+        old_tokenizer = self.tokenizer
+        old_name = self.model_name
+        old_backend = self.backend
+
+        if old_model is not None:
+            self._save_adapter(self._current_adapter)
+
+        try:
+            tokenizer = AutoTokenizer.from_pretrained(model_id)
+            try:
+                model = AutoModelForCausalLM.from_pretrained(
+                    model_id,
+                    quantization_config=get_4bit_config(),
+                    device_map=DEVICE, torch_dtype=torch.float16,
+                )
+            except Exception:
+                model = AutoModelForCausalLM.from_pretrained(
+                    model_id, torch_dtype=torch.float16, device_map=DEVICE,
+                )
+
+            model.eval()
+
+            if _HAS_PEFT:
+                model = get_peft_model(model, self._lora_config)
+                model.eval()
+
+            if old_model is not None:
+                del old_model
+                torch.cuda.empty_cache()
+
+            self.model = model
+            self.tokenizer = tokenizer
+            self.model_name = model_id
+            self.backend = "local"
+
+            self.language.model = model
+            self.language.tokenizer = tokenizer
+            self.language.model_name = model_id
+            self.language.backend = "local"
+
+            if self._current_adapter != "base" and _HAS_PEFT:
+                self._switch_adapter(self._current_adapter)
+
+            with self._model_lock:
+                self._model_status = "ready"
+
+            load_dt = time.time() - load_t0
+            model_label = model_id.split("/")[-1].replace("-Instruct", "")
+            params = sum(p.numel() for p in model.parameters())
+            logger.info("Switched model: %s (%s params, %s)", model_label, f"{params:,}", f"{load_dt:.1f}s")
+            return {"status": "ok", "model_name": model_id}
+
+        except Exception as e:
+            self.model = old_model
+            self.tokenizer = old_tokenizer
+            self.model_name = old_name
+            self.backend = old_backend
+
+            with self._model_lock:
+                self._model_status = "ready" if old_model is not None else "error"
+                self._model_error = str(e)
+
+            logger.error("Failed to load model %s: %s", model_id, e)
+            return {"status": "error", "model_name": model_id, "error": str(e)}
 
     def toggle_self_play(self, action="status"):
         """Control the self-play background thread.

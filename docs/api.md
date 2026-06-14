@@ -9,7 +9,13 @@ FastAPI server with two API surfaces: **legacy custom API** and **OpenAI-compati
 ./start_adam.sh
 # → http://localhost:8765
 
-# Or directly
+# Or directly as daemon (background self-play + API):
+python3 -m project_adam --daemon
+
+# With a specific model:
+python3 -m project_adam --daemon --load-model Qwen/Qwen2.5-1.5B-Instruct
+
+# Or via uvicorn:
 PYTHONPATH=src uvicorn project_adam.api:app --host 0.0.0.0 --port 8765
 
 # Pre-warmer: first request loads the model (~15s for 1.5B 4-bit)
@@ -19,7 +25,7 @@ PYTHONPATH=src uvicorn project_adam.api:app --host 0.0.0.0 --port 8765
 
 ### `GET /v1/models`
 
-Returns available models. AI clients use this for auto-discovery.
+Returns available models with live status. AI clients use this for auto-discovery.
 
 ```bash
 curl http://localhost:8765/v1/models
@@ -29,10 +35,24 @@ curl http://localhost:8765/v1/models
 {
   "object": "list",
   "data": [
-    {"id": "adam-cognet", "object": "model", "created": ..., "owned_by": "project_adam"}
+    {
+      "id": "Qwen/Qwen2.5-1.5B-Instruct",
+      "object": "model",
+      "created": 1712345678,
+      "owned_by": "project_adam",
+      "status": "ready"
+    }
   ]
 }
 ```
+
+The `status` field reflects the current backend model state:
+| Status | Meaning |
+|--------|---------|
+| `ready` | Model loaded and accepting requests |
+| `loading` | Model is being loaded — requests return a friendly message |
+| `error` | Model failed to load — check `agent._model_error` |
+| `unloaded` | No model loaded (API-only backend)
 
 ### `POST /v1/chat/completions`
 
@@ -87,6 +107,33 @@ data: {"id":"chatcmpl-...","object":"chat.completion.chunk","choices":[{"index":
 
 data: [DONE]
 ```
+
+### `POST /v1/models/load`
+
+Switch the backend LLM at runtime. Accepts HuggingFace model IDs or local paths.
+
+```bash
+curl -X POST http://localhost:8765/v1/models/load \
+  -H "Content-Type: application/json" \
+  -d '{"model_id": "Qwen/Qwen2.5-1.5B-Instruct"}'
+# {"status": "ok", "model_name": "Qwen/Qwen2.5-1.5B-Instruct"}
+```
+
+While loading, all chat endpoints return a friendly "model loading" message.
+
+### `GET /v1/models/status`
+
+Get the current backend model's state.
+
+```bash
+curl http://localhost:8765/v1/models/status
+# {"model_name": "Qwen/Qwen2.5-1.5B-Instruct", "status": "ready", "error": null}
+```
+
+| Field | Values |
+|-------|--------|
+| `status` | `ready`, `loading`, `unloaded`, `error` |
+| `error` | Error message if `status` is `error` |
 
 ### Remote API Integration
 
@@ -184,6 +231,47 @@ Search episodic memory by embedding similarity.
 ### `GET /memory/semantic?query=...&k=3`
 
 Search semantic memory (knowledge graph schemas).
+
+## Backend Model Switching
+
+The backend LLM can be switched at runtime via MCP or CLI.
+
+### MCP: `adam_load_model(model_name)`
+
+Switch the generation model to any HuggingFace model ID or local path:
+
+```bash
+# From any MCP client
+adam_load_model(model_name="Qwen/Qwen2.5-1.5B-Instruct")
+```
+
+Returns `{"status": "ok", "model_name": "Qwen/Qwen2.5-1.5B-Instruct"}` on success,
+or `{"status": "error", "model_name": "...", "error": "..."}` on failure.
+
+### MCP: `adam_model_status()`
+
+Check current model state:
+
+```bash
+adam_model_status()
+# {"model_name": "Qwen/Qwen2.5-1.5B-Instruct", "status": "ready", "error": null}
+```
+
+### CLI: `--load-model`
+
+```bash
+python3 -m project_adam --daemon --load-model Qwen/Qwen2.5-1.5B-Instruct
+```
+
+### Graceful degradation
+
+While a model is loading (`status: "loading"`), all chat endpoints return:
+```
+"My model is currently loading. Please wait a moment and try again."
+```
+
+Memory-only tools (`adam_query_knowledge`, `adam_teach`, `adam_consolidate`, etc.)
+work normally regardless of model state — they don't require the LLM.
 
 ## Backend Selection
 

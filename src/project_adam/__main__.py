@@ -22,7 +22,7 @@ def _create_and_log_agent():
     return agent
 
 
-def _daemon_mode():
+def _daemon_mode(load_model_name=None):
     """Run Adam as a persistent API daemon with background self-play and consolidation."""
     from .config import SELF_PLAY_CONFIG
 
@@ -31,6 +31,10 @@ def _daemon_mode():
 
     from . import get_cached_agent
     agent = get_cached_agent()
+    if load_model_name:
+        result = agent.load_model(load_model_name)
+        if result["status"] != "ok":
+            logger.warning("Failed to load model '%s': %s", load_model_name, result.get("error", "unknown"))
     if agent.persona and agent.persona.essence:
         logger.info("Adam — %s...", agent.persona.essence[:80])
         logger.info("%s behavioral rules loaded", len(agent.persona.behavior_rules))
@@ -44,12 +48,29 @@ def _daemon_mode():
     uvicorn.run(app, host="0.0.0.0", port=8765, log_level="info")
 
 
+def _parse_load_model():
+    """Extract --load-model value from sys.argv and remove both flag and value."""
+    global sys
+    for i, arg in enumerate(sys.argv):
+        if arg == "--load-model" and i + 1 < len(sys.argv):
+            val = sys.argv[i + 1]
+            del sys.argv[i:i+2]
+            return val
+    return None
+
+
 def main():
+    load_model_name = _parse_load_model()
+
     if "--daemon" in sys.argv:
-        _daemon_mode()
+        _daemon_mode(load_model_name)
         return
 
     agent = _create_and_log_agent()
+    if load_model_name:
+        result = agent.load_model(load_model_name)
+        if result["status"] != "ok":
+            logger.warning("Failed to load model '%s': %s", load_model_name, result.get("error", "unknown"))
     if "--mcp" in sys.argv:
         from .mcp_server import run_stdio
         run_stdio()

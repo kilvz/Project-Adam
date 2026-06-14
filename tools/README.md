@@ -1,12 +1,15 @@
 # Project Adam — MCP Tools
 
-This directory documents the 9 MCP tools exposed by Adam's MCP server.
+This directory documents the 15 MCP tools exposed by Adam's MCP server.
 
 ## How to connect
 
 ```bash
 # Via stdio (external AI spawns as subprocess):
 python3 -m project_adam --mcp
+
+# Via SSE (daemon mode, recommended):
+# → http://localhost:8765/mcp/sse
 ```
 
 Using the MCP client SDK:
@@ -18,7 +21,7 @@ async with stdio_client(StdioClientParameters(
     command="python3",
     args=["-m", "project_adam", "--mcp"],
 )) as (read, write):
-    # 9 tools available
+    # 15 tools available
     pass
 ```
 
@@ -47,6 +50,13 @@ async with stdio_client(StdioClientParameters(
 |---|---|---|
 | `adam_consolidate` | `OfflineConsolidator.merge_episodes()` — full 8-step cycle | Consolidate all episodes |
 | `adam_self_play` | `SelfPlayLearner.start()/stop()` | Control autonomous loop |
+
+### Model Management
+
+| Tool | Architecture path | What it does |
+|---|---|---|
+| `adam_load_model` | `CognitiveAgent.load_model()` | Switch backend LLM (4-bit + LoRA) |
+| `adam_model_status` | `CognitiveAgent._model_status` | Check current model state |
 
 ## Architecture rule
 
