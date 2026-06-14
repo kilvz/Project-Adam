@@ -5,35 +5,41 @@
 [![CI](https://github.com/kilvz/Project-Adam/actions/workflows/ci.yml/badge.svg)](https://github.com/kilvz/Project-Adam/actions/workflows/ci.yml)
 ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)
-![Tests](https://img.shields.io/badge/tests-206%20passing-brightgreen)
-![Version](https://img.shields.io/badge/version-1.7.0-blue)
+![Tests](https://img.shields.io/badge/tests-374%20passing-brightgreen)
+![Version](https://img.shields.io/badge/version-1.8.0-blue)
 
-> **Status: Fully implemented.** All 20 COGNET components exist in `src/project_adam/`, verified against `architecture.md` by 57 architecture compliance tests. 206 tests total. No stubs, no planned sections — the code is the architecture.
+> **Status: Fully implemented.** All 22 COGNET components exist in 28 source files inside `src/project_adam/`, verified against `architecture.md` (564 lines) by 57 architecture compliance tests. 374 tests total. No stubs, no planned sections — the code is the architecture.
 
 Built on Qwen2.5 (0.5B/1.5B/3B) with LoRA fine-tuning, running on consumer GPUs with 4GB+ VRAM. Optionally uses a remote API endpoint for generation while continuing to train via online distillation.
 
 ## Features
 
-### 🧠 Cognitive Architecture (all implemented)
+### 🧠 Cognitive Architecture (22 components)
 
-| Component | File | What it does |
-|-----------|------|-------------|
-| **SensoryEncoder** | `encoder.py` | β-VAE with learned prior, top-10% sparsity, RPE-weighted loss. Hardware-tier-aware (low/mid/high). |
-| **VisionEncoder** | `encoder.py` | VAE for visual input (2048→128 latent). Enabled only on mid/high hardware. |
-| **AudioEncoder** | `encoder.py` | VAE for audio input (1024→64 latent). Enabled only on mid/high hardware. |
-| **WorkingMemory** | `memory/working.py` | 64-slot, 2048-token window, attention-gated eviction, temporal decay, goal/hypothesis tracking. |
-| **EpisodicMemory** | `memory/episodic.py` | SQLite-backed (s,a,r,c) tuples, SentenceTransformer indexing, temporal compression. |
-| **SemanticMemory** | `memory/semantic.py` | Schema graph (slots + edges), prediction-error gated assimilation, cross-user distillation. |
-| **ProceduralMemory** | `memory/procedural.py` | RL-learned skills via RPE, keyword-overlap matching, success-rate tracking, chunking. |
-| **SpatialMemory** | `memory/spatial.py` | Directed triple store (17 relations, 200 cap), conflict detection, inverse inference, graph traversal. |
-| **TDCore** | `rl_core.py` | TD(λ) with linear V(s), ActorNetwork policy head (8→64→5), eligibility traces, RPE broadcast. |
-| **SFLModule** | `sfl.py` | 7 social features, Rescorla-Wagner Q-learning, compute_temperature() for action selection. |
-| **WorldModel** | `world_model.py` | Bayesian conjugate priors, causal graph, observation from text, transition simulation, speaker model. |
-| **MetacognitiveController** | `metacog.py` | Learned MLP policy (5→32→16→5, REINFORCE), confidence estimation, strategy selection, 5 canonical actions. |
-| **LanguageInterface** | `language.py` | Dual-backend generation (local / remote API), persona builder, behavioral rules, utterance-likeness scoring. |
-| **ActionSelector** | `selector.py` | Dual-system: pattern-based fast path + world model slow path, learned Q-values, trajectory simulation. |
-| **OfflineConsolidator** | `consolidator.py` | Full 8-step cycle (replay → TD features → abstraction + noise + Hebbian → prune → reentry → world model → procedural → re-encode prune). Metacog-triggered. |
-| **DiffMemory** | `memory/diffmemory.py` | Lightweight differentiable memory — 2-layer MLP, surprise-gated storage during consolidation, fast-forward retrieval at inference. ~3MB VRAM. |
+| # | Component | File | Purpose |
+|---|-----------|------|---------|
+| 1 | **SensoryEncoders** | `encoder.py` | Stacked β-VAE (text/vision/audio), precision-weighted, hardware-tier-aware |
+| 2 | **WorkingMemory** | `memory/working.py` | 3-buffer Baddeley model, PFC-gated entry, attention eviction, temporal decay, goal tracking |
+| 3 | **EpisodicMemory** | `memory/episodic.py` | SQLite-backed (s,a,r,c) tuples with SentenceTransformer indexing, temporal compression |
+| 4 | **SemanticMemory** | `memory/semantic.py` | Schema graph with slot values, Piaget assimilation/accommodation, prediction-error gating |
+| 5 | **ProceduralMemory** | `memory/procedural.py` | RL-learned skills via RPE, keyword-overlap matching, n-gram chunking (7±2 slots) |
+| 6 | **SpatialMemory** | `memory/spatial.py` | GridCells + PlaceCells, 17 relation types, conflict detection, graph traversal |
+| 7 | **DiffMemory** | `memory/diffmemory.py` | 2-layer MLP (384→1536→384) with GELU + LayerNorm + residual; dual learning: gradient + Hebbian + STDP |
+| 8 | **RLCore** | `rl_core.py` | TD(λ) with Prospect-theoretic RPE (λ=2.25, α=0.88), ActorNetwork (8→64→5), eligibility traces |
+| 9 | **SFL** | `sfl.py` | 7 social features, Rescorla-Wagner Q-learning, asymmetric Prospect theory loss weighting |
+| 10 | **BayesianWorldModel** | `world_model.py` | Causal graph with conjugate Gaussian priors, transition simulation, speaker model |
+| 11 | **WebSearch** | `search.py` | DuckDuckGo general + Wikipedia knowledge, independent caches |
+| 12 | **MetacognitiveController** | `metacog.py` | MLP policy (9→32→16→5), REINFORCE, 5 canonical actions (REPLAY, SEARCH, RANDOM, REFLECT, EXPLORE) |
+| 13 | **LanguageInterface** | `language.py` | Dual-backend (local/API), persona builder, behavioral rules injection, utterance-likeness scoring |
+| 14 | **ActionSelector** | `selector.py` | Dual-system: fast pattern-matching + slow world model deliberation, somatic bias modulation |
+| 15 | **OfflineConsolidator** | `consolidator.py` | Full 8-step cycle (replay → TD → abstract+noise+Hebbian → prune → reentry → world → procedural → re-encode) |
+| 16 | **SelfPlayLearner** | `self_play.py` | Daemon thread with 4 strategies (schema/world/procedural/creative), spaced repetition, metacog-gated |
+| 17 | **SomaticMarker** | `somatic.py` | 3-layer MLP (16→8→1), Damasio somatic marker hypothesis, online post-RPE update, graded bias |
+| 18 | **PersonaManager** | `persona_manager.py` | List/load/switch/generate personas, multi-draft synthesis via teacher API |
+| 19 | **Persona** | `persona.py` | Markdown identity with heading parser, behavioral rules, 5-level size guard |
+| 20 | **MCP Server** | `mcp_server.py` | 13 FastMCP tools over stdio or SSE, all write tools route through canonical agent methods |
+| 21 | **UserProfileManager** | `profiles.py` | Per-user state, somatic_state tracking, LoRA adapter management, reward history |
+| 22 | **AgentOrchestrator** | `agent.py` | `CognitiveAgent` class — instantiates all 22 components, orchestrates chat loop, self-play, consolidation |
 
 ### 🚀 User-Facing
 
@@ -41,17 +47,20 @@ Built on Qwen2.5 (0.5B/1.5B/3B) with LoRA fine-tuning, running on consumer GPUs 
 - **Dual-backend generation** — Local Qwen (auto-detected hardware tier) or remote API (OpenAI-compatible)
 - **Online distillation** — Remote API responses train the local LoRA model, no separate pipeline needed
 - **Hardware auto-detection** — Low tier (≤4GB Pascal) → API mode; Mid (8GB+ Volta) / High (24GB+ Ampere) → local mode
-- **Self-play learning** — Autonomous background thread generates (query, teacher_response) pairs from knowledge gaps, gated by metacog
+- **Self-play learning** — Autonomous background daemon thread generates (query, teacher_response) pairs from knowledge gaps
+- **Idle consolidation** — Background thread runs 8-step cycle every 300s during conversation inactivity
 - **Persona generation** — Create new personas via teacher API with multi-draft synthesis, auto-condensed to model tier
-- **13 MCP tools** — Query knowledge, teach, consolidate, switch personas, control self-play via stdio/API
-- **DiffMemory** — Compresses episodic patterns into differentiable MLP weights during consolidation
+- **13 MCP tools** — Query knowledge, teach, consolidate, switch personas, control self-play via stdio or SSE
+- **Persistent daemon mode** — `--daemon` runs API + background self-play/consolidation 24/7
+- **Somatic markers** — Damasio-style gut-feel bias that modulates fast/slow decision paths based on learned emotional associations
+- **DiffMemory** — Compresses episodic patterns into differentiable MLP weights during consolidation, with Hebbian plasticity + STDP
 - **Streaming output** — Tokens appear one-by-one
 - **Web UI** — Gradio interface at `localhost:7860` (`--web`)
 - **Voice mode** — Speech-to-speech conversation (`--voice`)
-- **REST API** — FastAPI + OpenAI-compatible `/v1/chat/completions` (streaming + non-streaming), `/v1/models`
-- **Web search** — DuckDuckGo for general search, Wikipedia for knowledge (separate methods, independent caches)
-- **Generation config** — All 18 model.generate() parameters configurable via YAML, auto-detected per model size
-- **Reward-driven learning** — SFL Q-learning (7 social features), RPE broadcast to all subsystems, reward-weighted curriculum
+- **REST API** — FastAPI on port 8765, includes OpenAI-compatible `/v1/chat/completions` (streaming + non-streaming)
+- **Web search** — DuckDuckGo for general search, Wikipedia for knowledge (independent caches)
+- **Generation config** — All 18 `model.generate()` parameters configurable via YAML, auto-detected per model size
+- **Reward-driven learning** — Prospect-theoretic RPE (λ=2.25) broadcast to TDCore, SFL, SensoryEncoders, ProceduralMemory, SomaticMarker
 - **Configurable via YAML** — `config.yaml` overrides device, model chain, quantization, generation params, backend mode
 
 ## Quick Start
@@ -68,11 +77,14 @@ python3 -m project_adam --web
 # Voice mode (needs mic + speakers)
 python3 -m project_adam --voice
 
-# REST API server
+# Persistent daemon (API + background self-play + MCP SSE)
+python3 -m project_adam --daemon
+
+# REST API server (standalone)
 ./start_adam.sh
 # or: PYTHONPATH=src uvicorn project_adam.api:app --host 0.0.0.0 --port 8765
 
-# MCP server (for external AI integration)
+# MCP server (stdio, for subprocess integration)
 python3 -m project_adam --mcp
 
 # Test OpenAI-compatible endpoint
@@ -102,24 +114,30 @@ backend:
 
 ## Architecture
 
-See [COGNET Architecture](architecture.md) for the full specification.
+See [COGNET Architecture](architecture.md) for the full 564-line specification (10 principles, 22 components).
 
 ```
-Metacognitive Controller ─┬─ Sensory Encoder (β-VAE, top-10% sparse, learned prior)
-                           ├─ Working Memory (64-slot, token window 2048, attention gating, temporal decay)
-                           ├─ Episodic Memory ((s,a,r,c) tuples, SentenceTransformer + SQLite)
-                           ├─ Semantic Memory (schema graph, slot values, prediction error, assimilation)
-                           ├─ Procedural Memory (RL via RPE, chunking, Q-values)
-                           ├─ Spatial Memory (17 relations, conflict detection, inverse inference, traversal)
-                           ├─ DiffMemory (differentiable MLP, surprise-gated, consolidation-trained)
-                           ├─ SFL Module (7 features, Rescorla-Wagner Q-learning)
-                           ├─ User Profiles (per-user state, custom rules)
-                           ├─ World Model (Bayesian conjugate, causal graph, speaker model)
-                           ├─ Web Search (DDGS general + Wikipedia knowledge, separate)
-                           ├─ Self-Play (daemon thread, 4 strategies, metacog-gated)
-                           ├─ Persona Manager (list, load, switch, generate via teacher API)
-                           ├─ Action Selector (dual-system: learned Q-values + trajectory simulation)
-                            └─ Offline Consolidator (8-step cycle: replay→TD→abstract+noise+Hebbian→prune→reentry→WM→procedural→re-encode)
+AgentOrchestrator ─┬─ SensoryEncoders (stacked β-VAE: text/vision/audio, precision-weighted)
+                    ├─ WorkingMemory (3-buffer, PFC-gated, 7±2 chunk slots)
+                    ├─ EpisodicMemory (SQLite, (s,a,r,c) tuples, SentenceTransformer)
+                    ├─ SemanticMemory (schema graph, assimilation/accommodation)
+                    ├─ ProceduralMemory (RL via RPE, n-gram chunking, Q-values)
+                    ├─ SpatialMemory (GridCells + PlaceCells, 17 relations)
+                    ├─ DiffMemory (2-layer MLP, gradient + Hebbian + STDP)
+                    ├─ RLCore (TD(λ), Prospect-theoretic RPE λ=2.25)
+                    ├─ SFL (7 features, Rescorla-Wagner, asymmetric loss)
+                    ├─ BayesianWorldModel (conjugate priors, causal graph)
+                    ├─ SomaticMarker (3-layer MLP 16→8→1, online post-RPE)
+                    ├─ WebSearch (DDGS + Wikipedia, independent caches)
+                    ├─ MetacognitiveController (MLP 9→32→16→5, REINFORCE)
+                    ├─ LanguageInterface (dual-backend, persona builder)
+                    ├─ ActionSelector (fast/slow dual-system, somatic bias)
+                    ├─ OfflineConsolidator (8-step cycle: →TD→abstract+noise+Hebbian→prune→reentry→WM→procedural→re-encode)
+                    ├─ SelfPlayLearner (daemon, 4 strategies, spaced repetition)
+                    ├─ PersonaManager (list/load/switch/generate)
+                    ├─ Persona (Markdown identity, behavioral rules)
+                    ├─ MCP Server (13 tools, stdio + SSE)
+                     └─ UserProfileManager (per-user state, LoRA adapters)
 ```
 
 ### Hardware Tier Adaptations
@@ -140,7 +158,7 @@ Remote API endpoint configured in `config.yaml`. Falls back to local model on fa
 
 ### Training
 
-LoRA adapters (`r=8, target_modules=["q_proj","v_proj"]`) trained every 10 interactions. Data sourced from both local and API responses (online distillation). Adapters saved per user at `agent_memory/adapters/{user}/`.
+LoRA adapters (`r=8, target_modules=["q_proj","v_proj"]`, α=16) trained every 10 interactions. Data sourced from both local and API responses (online distillation). Adapters saved per user at `agent_memory/adapters/{user}/`. RPE-scaled loss weights prioritize high-reward episodes.
 
 ## Configuration
 
@@ -168,27 +186,35 @@ generation:
   top_p: 0.9
 ```
 
+Copy `config.yaml.example` to `config.yaml` and edit.
+
 ## MCP Tools (13)
 
 ```bash
-# Start MCP server (external AI connects via stdio)
+# Stdio mode (for subprocess integration — Claude Desktop, etc.)
 python3 -m project_adam --mcp
+
+# SSE mode (persistent — connect via HTTP while daemon runs)
+# MCP client connects to: http://localhost:8765/mcp/sse
+python3 -m project_adam --daemon
 ```
 
 | Tool | Description |
 |------|-------------|
-| `adam_query_knowledge` | Search all memory for a topic |
-| `adam_explain_entity` | Get Bayesian beliefs about an entity |
-| `adam_get_status` | Stats across all memory systems |
+| `adam_query_knowledge` | Search all memory systems for a topic |
+| `adam_explain_entity` | Get Bayesian posterior beliefs about an entity |
+| `adam_get_status` | Stats across all memory systems and self-play |
+| `adam_process_vision` | Submit visual features through VisionEncoder |
+| `adam_process_audio` | Submit audio features through AudioEncoder |
 | `adam_teach` | Submit (query, response) learning pair |
-| `adam_observe_entity` | Submit entity observation |
-| `adam_teach_fact` | Submit fact → assimilation/accommodation |
-| `adam_teach_skill` | Submit skill example → Q-learning |
-| `adam_consolidate` | Run 8-step consolidation cycle |
-| `adam_self_play` | Control autonomous learning loop |
+| `adam_observe_entity` | Submit entity observation → Bayesian update |
+| `adam_teach_fact` | Submit fact → Piaget assimilation/accommodation |
+| `adam_teach_skill` | Submit skill example → Q-learning + chunking |
+| `adam_consolidate` | Run full 8-step consolidation cycle |
+| `adam_self_play` | Start/stop/restart/status autonomous learning loop |
 | `adam_list_personas` | List available personas |
-| `adam_get_persona` | Inspect a persona's structure |
-| `adam_switch_persona` | Switch to a different persona |
+| `adam_get_persona` | Inspect a persona's structure and rules |
+| `adam_switch_persona` | Switch to a different persona mid-session |
 | `adam_generate_persona` | Generate new persona via teacher API |
 
 ## Testing
@@ -198,38 +224,44 @@ python3 -m project_adam --mcp
 PYTHONPATH=src python3 -m pytest tests/ -v
 
 # Single file
-PYTHONPATH=src python3 -m pytest tests/test_search.py -v
+PYTHONPATH=src python3 -m pytest tests/test_diffmemory.py -v
+
+# Architecture compliance (57 tests)
+PYTHONPATH=src python3 -m pytest tests/test_architecture.py -v
 ```
 
-**206 tests** covering all components:
-- Encoder (VAE forward, loss, sparsity, hardware tier)
+**374 tests** across 32 test files covering all 22 components:
+- Encoder (β-VAE forward, loss, sparsity, hardware tier, precision-weighting)
 - Memory (working, episodic, semantic, procedural, spatial, diffmemory)
-- RL core (TD update, actor policy, eligibility traces)
-- SFL (Q-learning, batch, negative reward)
-- Metacognitive controller (MLP policy, REINFORCE)
+- RL core (TD update, actor policy, eligibility traces, Prospect theory)
+- SFL (Q-learning, batch, negative reward, asymmetric loss)
+- Metacognitive controller (MLP policy, REINFORCE, 5 actions)
 - Language interface (generate, build_prompt, behavioral rules, utterance likeness)
-- Action selection (Q-values, trajectory sim, dual system)
-- Integration (full chat flow, user detection, reward tracking, SFL updates, episodic memory)
+- Action selection (Q-values, trajectory sim, fast/slow dual system, somatic bias)
+- Integration (full chat flow, user detection, reward tracking, SFL updates)
 - Web search (DDGS, Wikipedia, cache, independent methods)
-- Profiles, persona, API endpoints
+- Profiles, persona, persona management, API endpoints
 - Self-play (metacog gate, RPE path, episodic path, no training calls)
 - MCP server (13 tools registered, canonical methods only)
-- Persona management (generation, switch, heading parsing)
-- Generation config (all 18 params, model overrides, kwargs filtering)
-- **Architecture compliance (57 tests)** — verifies all 10 principles, 20 components, and 4 new systems against architecture.md
+- Somatic marker (online post-RPE update, prediction, profile state)
+- World model (Bayesian conjugate, causal graph, transition simulation)
+- **Architecture compliance (57 tests)** — verifies all 10 principles, 22 components against `architecture.md`
+- Dataflow audit — validates RPE broadcast targets, PFC gate circular dependency break, consolidation order
 
 ## Documentation
 
 | File | Contents |
 |------|----------|
-| `architecture.md` | COGNET theoretical architecture (323 lines) |
+| `architecture.md` | COGNET theoretical architecture (564 lines, 10 principles, 22 components) |
 | `docs/setup.md` | Installation, requirements, CUDA setup, config, logging |
 | `docs/usage.md` | CLI, Web UI, Voice mode walkthrough |
 | `docs/api.md` | REST API endpoints + usage examples |
 | `docs/training.md` | LoRA adaptation, RPE, online distillation |
 | `docs/memory.md` | All 6 memory systems in detail |
 | `docs/faq.md` | Troubleshooting and common questions |
-| `docs/plan-diffmemory-v3.md` | Differentiable memory roadmap |
+| `docs/implementation-flowchart.md` | Mermaid flowchart of component implementation order |
+| `docs/wiring-map.md` | Cross-component wiring and data flow |
+| `docs/DATA_FLOW.md` | Detailed data flow through the architecture |
 
 ## Requirements
 
