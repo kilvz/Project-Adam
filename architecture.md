@@ -79,7 +79,7 @@ Users can inspect and steer behavior at every level:
 │                                       │                                                                      │
 │                                       ▼                                                                      │
 │  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────┐│
-│  │  Chunking (Rev D): n-gram detection compresses repeated patterns → single chunk slot (7±2 slots total)  ││
+│  │  Chunking (Rev D): n-gram detection compresses repeated patterns → single chunk slot (7±2 slots per buffer)  ││
 │  │  PFC Gate (Rev J): P(entry) = sigmoid(conf_prior × relevance - threshold) — uses prior turn's confidence, ││
 │  │  breaks circular dependency (metacog needs WM contents, WM needs metacog's confidence)                    ││
 │  │  Decay: τ = 15s per buffer (Baddeley's 2s rehearsal scaled for LLM)                                     ││
@@ -237,7 +237,7 @@ Input → Level 1 VAE → sparse 128-dim latent → recon error → Level 2 VAE 
                               PFC Gate (Rev J)
                           P(entry) = σ(conf_prior × rel - θ)
                                   │
-Input → Relevance Filter → ──────┴─────→ ┌──────────────────────┐
+Input → Relevance Scoring → ──────┴─────→ ┌──────────────────────┐
                                           │  Phonological Loop   │──→ Articulatory rehearsal (refresh)
                                           │  (verbal tokens, 7±2)│
                                           ├──────────────────────┤
@@ -297,13 +297,16 @@ Input → Relevance Filter → ──────┴─────→ ┌──
 - **Dual learning signal:** gradient descent (TD-driven) + **Hebbian plasticity** (Rev A):
   - `Δw = lr·(pre·post - decay·w)` — correlation-based weight update
   - STDP asymmetry for sequences: `Δw = lr·(pre_t · post_{t+1})`
+- **Surprise metric** (Titans-aligned): **combined** reconstruction error + gradient-norm (`||∇_θ ℓ||`) — measures how much a new pattern violates the model's expectations. Momentum tracks surprise across tokens: `m_t = β·m_{t-1} + (1-β)·S_t`
+- **Retention gate** (MIRAS-aligned): patterns compete for survival via a retention score blending store-time surprise with recency: `retention_score = surprise_at_store × (1 − w·age_ratio)`. High-surprise patterns survive proportionally longer (adaptive forgetting). Re-encode prune uses surprise-boosted thresholds. Configurable via `retention_recency_weight` (0.0 = pure surprise, 1.0 = pure recency/LRU; default 0.3)
+- **MIRAS design alignment:** MLP memory architecture, MSE/Huber attentional bias (selectable via `loss_fn`), surprise-scaled retention gate, AdamW optimizer + Hebbian dual signal
 - **Selectionist competition** (Rev N):
    - **Developmental selection:** `N(0, σ²)` noise perturbations to weights during init and at start of each consolidation cycle (step 3b) → structural variability before Hebbian selection
-  - **Experiential selection:** patterns compete for survival via LRU pruning + surprise-gated retention
+  - **Experiential selection:** patterns compete for survival via surprise-weighted retention + surprise-gated storage
   - **Degeneracy:** ensemble of 3 small MemoryMLP instances — if one fails to reconstruct, alternatives take over
 - **Reentry** (Rev N): cross-index with EpisodicMemory — retrieved patterns re-activate originating episodes
-- Surprise-gated: only stores novel patterns (reconstruction error above threshold)
-- Bounded capacity (200 patterns) with LRU eviction + re-encode prune
+- Surprise-gated: only stores novel patterns (combined surprise above threshold)
+- Bounded capacity (200 patterns) with surprise-weighted eviction + adaptive re-encode prune
 - Complements EpisodicMemory: Episodic stores exact experiences, DiffMemory stores generalized patterns
 
 ### 4. Learning Engine
@@ -317,7 +320,7 @@ Input → Relevance Filter → ──────┴─────→ ┌──
   ```
   Reference point = `profile.avg_sentiment` if available, else 0.0
   Probability weighting: `w(p) = p^γ / (p^γ + (1-p)^γ)^{1/γ}` with γ = 0.65
-- RPE signal broadcast to multiple subsystems: value, policy, SFL, encoder, procedural memory
+- RPE signal broadcast to multiple subsystems: TDCore (eligibility traces), SFL (asymmetric social), encoder (efficient coding), ProceduralMemory (skill update), SelfEfficacy (mastery tracking)
 
 #### 4b. Efficient Coding Objective
 ```
@@ -337,7 +340,8 @@ Where `Complexity(z)` is measured as mutual information between input and latent
 - Over time, produces behavior that looks like fixed social heuristics but is actually learned, flexible, and loss-averse
 
 #### 4d. Bayesian World Model Inference
-- Maintains a structured, program-like world model (causal graph + transition dynamics)
+- Maintains a structured, program-like world model (causal graph + transition dynamics + speaker model)
+- Conjugate Gaussian priors over latent state variables enable efficient closed-form posterior updates
 - Both experience and language treated as evidence
 - Bayesian update: `P(model | experience, language) ∝ P(experience | model) · P(language | model) · P(model)`
 - Provides outcome predictions `Q(o|π)` for active inference EFE computation (Rev M) via a learned amortized outcome predictor (small MLP: policy embedding → expected outcome distribution), avoiding expensive multi-step rollouts at decision time
@@ -356,7 +360,7 @@ Where `Complexity(z)` is measured as mutual information between input and latent
 - Training signal: `somatic_error = |action_outcome - somatic_prediction|`
 - **Timing:** Updated online, immediately after outcome observation (follows RPE broadcast) — NOT during offline consolidation; the somatic prediction for the NEXT turn uses the updated state
 - Stored in `UserProfile.somatic_state` as 8-dim vector
-- Persona hook: `Persona.get_behavioral_rules()` uses somatic state to modulate decision style
+- ActionSelector hook: `ActionSelector._build_instruction()` reads `somatic_bias` from `UserProfile.somatic_state` to modulate responses (positive → "Trust your gut", negative → "Something feels off")
 
 ### 5. Metacognitive Controller
 
@@ -390,7 +394,7 @@ PFC gating (Rev J): `compute_gate(conf_prior, relevance) → [0,1]` — controls
 - Driven by `instruction` parameter (1-2 sentence behavioral directive) instead of raw confidence/uncertainty/memory/state dumps
 - Prompt budget per model tier: 0.5B=600 tokens, 1.5B=1200, 3B=2500 — system prompt is persona identity (~50%) + instruction (~5%) + compressed context (~20%) + web result (~5%) + safe margin (~20%)
 - Language output *after* generation is treated as evidence for the Bayesian world model (`observe_from_text()`) — but this is a post-hoc observation, not a directive to the LM
-- Enables **self-talk** via `generate_self_talk()` — a separate pathway that bypasses `build_prompt()` and feeds directly into metacognitive reflection; not subject to the instruction contract
+- Enables **self-talk** via `generate_self_talk()` — a separate pathway that bypasses `build_prompt()` and stores self-talk in working memory for subsequent turns; not subject to the instruction contract. Generation is gated by the metacognitive controller (`should_self_talk()`), but the text feeds future LM context rather than directly entering current metacog features
 - Self-talk and chat generation use the same model but different prompt strategies
 
 ### 7. Action Selection (Dual-System + Active Inference + Heuristics + Somatic Bias)
@@ -417,7 +421,7 @@ PFC gating (Rev J): `compute_gate(conf_prior, relevance) → [0,1]` — controls
   - **Confidence** → "You are uncertain so be humble" (<0.4) or "Be confident" (>0.8)
   - **Trajectory score** → "Proceed with caution" when simulated outcomes are negative
   - **Somatic bias** → "Trust your gut" (positive) or "Something feels off" (negative)
-  - **Time pressure** → "Be concise" when >0.5
+  - **Time pressure** (>0.5) → biases fast/slow path selection thresholds and appends "Be concise" to instruction
   - **World model state** → compressed context line (100 chars max)
 - Language generation receives only: instruction + compressed persona identity + minimal conversation context (3 recent turns, deduped) + optional web result (1 sentence) — see §7a Prompt Architecture
 - All cognitive details (confidence values, world model state vectors, spatial relations, memory dumps, simulation scores) are consumed by the instruction generator and discarded — they never reach the LM
@@ -484,14 +488,13 @@ OFFLINE PHASE (consolidation, "sleep"):
         - Gradient descent on MemoryMLP (reconstruction error)
         - Hebbian plasticity: Δw = lr·(pre·post - decay·w)
         - STDP asymmetry for sequence-sensitive weights
-  4. Selectionist pruning:
-        - LRU eviction (oldest patterns dropped)
-        - Surprise-gated retention (novel patterns survive)
+   4. Selectionist pruning:
+        - Surprise-weighted retention scoring (retention_score = surprise_at_store × (1 − w·age_ratio))
         - Degenerate ensemble fallback (if primary MLP fails)
   5. Reentry: DiffMemory patterns → re-activate originating episodic traces
   6. Bayesian world model update (posterior from consolidated experiences)
   7. Procedural policy update (offline RL from episodic experiences)
-  8. Re-encode prune — drop DiffMemory patterns with high reconstruction error
+    8. Re-encode prune — drop DiffMemory patterns when all ensemble members fail to reconstruct them (surprise-boosted thresholds: patterns stored with higher surprise get proportionally more retention slack)
 
   Self-play (background, metacog-gated):
     - Spaced repetition scheduling (1min → 5min → ... → 12hr per topic)
@@ -515,7 +518,7 @@ OFFLINE PHASE (consolidation, "sleep"):
 
 6. **Multi-component working memory** — phonological loop, visuospatial sketchpad, and episodic buffer operate in parallel with independent 7±2 capacities. Information enters WM through a dual gate: relevance attention + PFC confidence gate (Baddeley, Miller & Cohen).
 
-7. **Selectionist memory dynamics** — DiffMemory patterns compete for survival through variation (developmental noise), selection (LRU pruning), and reentry (bidirectional cross-index with episodic memory). This darwinian dynamics produces graceful degradation: when one pattern fails, degenerate alternatives take over (Edelman).
+7. **Selectionist memory dynamics** — DiffMemory patterns compete for survival through variation (developmental noise), selection (surprise-weighted retention scoring), and reentry (bidirectional cross-index with episodic memory). This darwinian dynamics produces graceful degradation: when one pattern fails, degenerate alternatives take over (Edelman).
 
 8. **Curiosity-driven exploration** — the agent doesn't explore randomly but chooses actions that maximize expected information gain (epistemic value). This produces human-like curiosity: exploration when uncertainty is high AND learning is expected (Friston active inference).
 
@@ -548,7 +551,7 @@ The full implementation lives at `src/project_adam/` — 22 components across 28
 12. MetacognitiveController (+SelfEfficacy): 9→32→16→5 MLP, REINFORCE, FOK/TOT calibration, 4-source efficacy
 13. LanguageInterface: Dual-backend (local/API), persona builder, behavioral rules
 14. ActionSelector: Dual-system — somatic-biased fast path + EFE-driven slow path + 3 heuristics
-15. OfflineConsolidator: 8-step cycle (replay → Hebbian → abstraction → selectionist pruning → reentry → WM → procedural → re-encode)
+15. OfflineConsolidator: 8-step cycle (replay → TD features → abstraction+noise+Hebbian → selectionist pruning → reentry → Bayesian WM → procedural → re-encode)
 16. SelfPlayLearner: Spaced repetition scheduling (1min→12hr intervals), 4 strategies, metacog-gated
 17. SomaticMarker: 3-layer MLP (16→8→1), body-state bias, stored in UserProfile, persona hooks
 18. PersonaManager: List, load, switch, generate personas

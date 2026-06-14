@@ -107,6 +107,7 @@ class CognitiveAgent:
             except Exception:
                 logger.debug("Could not load world model, starting fresh")
         self._dm_save_path = get_memory_dir() / "diffmemory.pt"
+        self._cognitive_state_path = get_memory_dir() / "cognitive_state.pt"
         self.web_search = WebSearch()
         self.working_memory = WorkingMemory(max_turns=64)
         self.language = LanguageInterface(self.model, self.tokenizer, persona=None, web_search=self.web_search, world_model=self.world_model, backend=self.backend, working_memory=self.working_memory, model_name=self.model_name)
@@ -195,6 +196,48 @@ class CognitiveAgent:
             hardware_tier=ht,
         )
         self._multimodal_store = {"vision": [], "audio": []}
+
+        if self._cognitive_state_path.exists():
+            try:
+                cs = torch.load(str(self._cognitive_state_path), map_location=DEVICE, weights_only=True)
+                if "sensory_encoder" in cs:
+                    self.sensory_encoder.load_state_dict(cs["sensory_encoder"])
+                    self.sensory_encoder.optimizer.load_state_dict(cs["sensory_encoder_optim"])
+                if "text_encoder" in cs:
+                    self.text_encoder.load_state_dict(cs["text_encoder"])
+                    self.text_encoder.optimizer.load_state_dict(cs["text_encoder_optim"])
+                if "somatic_marker" in cs:
+                    self.somatic_marker.load_state_dict(cs["somatic_marker"])
+                    self.somatic_marker.optimizer.load_state_dict(cs["somatic_marker_optim"])
+                if "sfl_module" in cs:
+                    self.sfl_module.load_state_dict(cs["sfl_module"])
+                    self.sfl_module.q_history.extend(cs.get("sfl_q_history", []))
+                if "td_core_value" in cs:
+                    self.td_core.value_net.load_state_dict(cs["td_core_value"])
+                    self.td_core.actor_net.load_state_dict(cs["td_core_actor"])
+                    self.td_core.eligibility = cs.get("td_core_eligibility", {})
+                    self.td_core.rpe_history = cs.get("td_core_rpe_history", [])
+                    self.td_core.last_features = cs.get("td_core_last_features")
+                if "metacog_policy" in cs:
+                    self.metacognitive._policy.load_state_dict(cs["metacog_policy"])
+                    self.metacognitive._optimizer.load_state_dict(cs["metacog_optimizer"])
+                    meta = cs.get("metacog_meta", {})
+                    self.metacognitive.confidence_history.extend(meta.get("confidence_history", []))
+                    self.metacognitive.recent_confidence.extend(meta.get("recent_confidence", []))
+                    self.metacognitive.recent_rewards.extend(meta.get("recent_rewards", []))
+                    self.metacognitive.total = meta.get("total", 0)
+                    self.metacognitive.consecutive_low_confidence = meta.get("consecutive_low_confidence", 0)
+                    self.metacognitive._last_confidence = meta.get("_last_confidence", 0.5)
+                    self.metacognitive.total_interactions = meta.get("total_interactions", 0)
+                    self.metacognitive.slow_path_used = meta.get("slow_path_used", 0)
+                    self.metacognitive.last_action = meta.get("last_action", "proceed")
+                    self.metacognitive._last_action_idx = meta.get("_last_action_idx")
+                    self.metacognitive._last_features = meta.get("_last_features")
+                    self.metacognitive._action_counts = meta.get("_action_counts", {a: 0 for a in ["EXPLORE","REPLAY","ASK_FOR_HELP","STOP_AND_THINK","SWITCH_STRATEGY"]})
+                    self.metacognitive._action_rewards = meta.get("_action_rewards", {a: [] for a in ["EXPLORE","REPLAY","ASK_FOR_HELP","STOP_AND_THINK","SWITCH_STRATEGY"]})
+                logger.info("Loaded cognitive state from %s", self._cognitive_state_path)
+            except Exception:
+                logger.debug("Could not load cognitive state, starting fresh")
 
         self.action_selector = ActionSelector(
             self.language,
@@ -404,7 +447,6 @@ class CognitiveAgent:
                 self.current_profile["keyword_matches"] = km[-100:]
         self._mint_custom_rules(user_input)
 
-        self.procedural_memory.record(user_input, self.current_profile.get("name", "") if self.current_profile else "", reward)
         self.procedural_memory.update_from_rpe(rpe)
         if reward < 0:
             self.procedural_memory.record_failure(user_input)
@@ -412,8 +454,6 @@ class CognitiveAgent:
         confidence, _ = self.metacognitive.estimate_confidence(None)
         talk_reason = self.metacognitive.should_self_talk(confidence, q_value)
         self_talk = self.language.generate_self_talk(talk_reason, user_input, teacher_fn=self.teacher_generate)
-        if self_talk:
-            self.working_memory.add("adam", f"[self-talk] {self_talk}")
 
         procedural_hint = self.procedural_memory.retrieve(user_input)
         if procedural_hint and self.current_profile:
@@ -462,6 +502,13 @@ class CognitiveAgent:
             time_pressure=time_pressure,
             somatic_bias=somatic_bias,
         )
+
+        self.action_selector.record_efe_outcome(rpe)
+
+        self.procedural_memory.record(reply, self.current_profile.get("name", "") if self.current_profile else "", reward)
+
+        if self_talk:
+            self.working_memory.add("adam", f"[self-talk] {self_talk}")
 
         if meta_action == "REPLAY":
             self.consolidator.merge_episodes()
@@ -526,6 +573,11 @@ class CognitiveAgent:
             if count > 0 and count % 10 == 0:
                 self._lora_train_step(rpe)
                 self._save_cognitive_state()
+
+        try:
+            self.user_profiles.save()
+        except Exception:
+            logger.debug("Failed to save user profiles", exc_info=True)
 
         return reply
 
@@ -624,7 +676,7 @@ class CognitiveAgent:
         episodes = self.episodic_memory.episodes
         if len(episodes) < 5:
             return
-        candidates = [e for e in episodes[-30:] if e.get("reward", 0) > -0.3]
+        candidates = [e for e in episodes[-30:]]
         candidates.sort(key=lambda e: e.get("reward", 0), reverse=True)
         if not candidates:
             return
@@ -637,7 +689,6 @@ class CognitiveAgent:
         self.model.train()
         optim = torch.optim.AdamW(trainable, lr=1e-4)
         total_loss = 0.0
-        rpe_scale = max(0.5, min(2.0, abs(rpe)))
         for i, text in enumerate(texts):
             enc = self.tokenizer(text, return_tensors="pt", truncation=True, max_length=64).to(DEVICE)
             labels = enc["input_ids"].clone()
@@ -648,7 +699,8 @@ class CognitiveAgent:
             out = self.model(**enc, labels=labels, use_cache=False)
             loss = out.loss
             if not torch.isnan(loss):
-                weight = max(0.1, min(2.0, candidates[i].get("reward", 0) + 1.0)) * rpe_scale
+                example_reward = max(-0.5, min(1.0, candidates[i].get("reward", 0)))
+                weight = example_reward + 1.0
                 (loss * weight).backward()
                 optim.step()
                 optim.zero_grad()
@@ -692,7 +744,7 @@ class CognitiveAgent:
         if self.current_profile is not None:
             self.current_profile["last_vision_z"] = result["latent_z"][:5]
             self.current_profile["last_vision_loss"] = result["loss"]
-        self.working_memory.add("adam", f"[vision-encoded] loss={result['loss']} sparsity={result['sparsity']}")
+        self.working_memory.add("adam", "[sensory] visual input encoded")
         return result
 
     def process_audio_data(self, data, modality="audio"):
@@ -730,7 +782,7 @@ class CognitiveAgent:
         if self.current_profile is not None:
             self.current_profile["last_audio_z"] = result["latent_z"][:5]
             self.current_profile["last_audio_loss"] = result["loss"]
-        self.working_memory.add("adam", f"[audio-encoded] loss={result['loss']} sparsity={result['sparsity']}")
+        self.working_memory.add("adam", "[sensory] audio input encoded")
         return result
 
     def _save_adapter(self, name=None):
@@ -772,7 +824,7 @@ class CognitiveAgent:
         self._save_cognitive_state()
 
     def _save_cognitive_state(self):
-        """Save world model and diffmemory state to disk."""
+        """Save world model, diffmemory, and all learned component state to disk."""
         try:
             self.world_model.save(str(self._wm_save_path))
         except Exception as e:
@@ -783,18 +835,49 @@ class CognitiveAgent:
                 torch.save(self.diffmemory.state_dict(), dm_path)
             except Exception as e:
                 logger.debug("Failed to save diffmemory: %s", e)
+        try:
+            state = {
+                "sensory_encoder": self.sensory_encoder.state_dict(),
+                "sensory_encoder_optim": self.sensory_encoder.optimizer.state_dict(),
+                "text_encoder": self.text_encoder.state_dict(),
+                "text_encoder_optim": self.text_encoder.optimizer.state_dict(),
+                "somatic_marker": self.somatic_marker.state_dict(),
+                "somatic_marker_optim": self.somatic_marker.optimizer.state_dict(),
+                "sfl_module": self.sfl_module.state_dict(),
+                "sfl_q_history": list(self.sfl_module.q_history),
+                "td_core_value": self.td_core.value_net.state_dict(),
+                "td_core_actor": self.td_core.actor_net.state_dict(),
+                "td_core_eligibility": self.td_core.eligibility,
+                "td_core_rpe_history": self.td_core.rpe_history,
+                "td_core_last_features": self.td_core.last_features,
+                "metacog_policy": self.metacognitive._policy.state_dict(),
+                "metacog_optimizer": self.metacognitive._optimizer.state_dict(),
+                "metacog_meta": {
+                    "confidence_history": list(self.metacognitive.confidence_history),
+                    "recent_confidence": list(self.metacognitive.recent_confidence),
+                    "recent_rewards": list(self.metacognitive.recent_rewards),
+                    "total": self.metacognitive.total,
+                    "consecutive_low_confidence": self.metacognitive.consecutive_low_confidence,
+                    "_last_confidence": self.metacognitive._last_confidence,
+                    "total_interactions": self.metacognitive.total_interactions,
+                    "slow_path_used": self.metacognitive.slow_path_used,
+                    "last_action": self.metacognitive.last_action,
+                    "_last_action_idx": self.metacognitive._last_action_idx,
+                    "_last_features": self.metacognitive._last_features,
+                    "_action_counts": self.metacognitive._action_counts,
+                    "_action_rewards": self.metacognitive._action_rewards,
+                },
+            }
+            torch.save(state, str(self._cognitive_state_path))
+        except Exception as e:
+            logger.debug("Failed to save cognitive state: %s", e)
 
     def teacher_generate(self, query, temperature=None, max_tokens=None):
-        """Generate a teacher response for a raw query (no persona, no metacog).
+        """Generate a teacher response for a query (with persona context).
 
-        Used by the self-play loop to get expert responses for training data.
+        Used by the self-play loop and self-talk to get persona-aligned responses
+        for training data. Includes Adam's identity and behavioral rules.
         Falls back to local model if the API is unreachable.
-        Uses raw model.generate() — bypasses _local_generate() which adds persona.
-
-        Args:
-            query: The prompt to send.
-            temperature: Sampling temperature (None=model default).
-            max_tokens: Maximum tokens to generate (None=model default).
         """
         from .config import get_generation_config, build_gen_kwargs
         gen = get_generation_config(self.model_name)
@@ -804,7 +887,14 @@ class CognitiveAgent:
             gen["max_new_tokens"] = max_tokens
         gen_kwargs = build_gen_kwargs(gen)
 
-        messages = [{"role": "user", "content": query}]
+        if self.persona and self.language:
+            system = self.language.build_prompt(
+                self.current_profile, memory_context="", web_context=None,
+                meta_action="generate",
+            )
+            messages = [{"role": "system", "content": system}, {"role": "user", "content": query}]
+        else:
+            messages = [{"role": "user", "content": query}]
         if self.backend == "api":
             reply = self.language._api_generate(messages, temperature=temperature,
                                                 max_tokens=max_tokens)

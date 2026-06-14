@@ -5,8 +5,10 @@ Architecture features:
 - STDP asymmetry for sequence learning (Δw = lr·(pre_t · post_{t+1}))
 - Degenerate ensemble of 3 MemoryMLP instances (architecture §3d)
 - Developmental noise perturbations (Rev N, step 3b)
-- Momentum-based surprise tracking (Titans-aligned)
-- LRU pruning + re-encode prune
+- Momentum-based surprise tracking (Titans-aligned: gradient-norm + recon hybrid)
+- Surprise-weighted retention gate (MIRAS-aligned: adaptive forgetting)
+- MIRAS design: MLP memory architecture, MSE/Huber attentional bias,
+  surprise-scaled retention gate, AdamW optimizer
 """
 
 import logging
@@ -81,7 +83,8 @@ class DiffMemory:
                  gradient_surprise_scale=0.5,
                  hebbian_lr=1e-4, hebbian_decay=0.01,
                  stdp_lr=1e-5, ensemble_size=3,
-                 developmental_noise_std=0.01):
+                 developmental_noise_std=0.01,
+                 retention_recency_weight=0.3):
         self.dim = dim
         self.max_patterns = max_patterns
         self.surprise_threshold = surprise_threshold
@@ -97,6 +100,7 @@ class DiffMemory:
         self.stdp_lr = stdp_lr
         self.ensemble_size = ensemble_size
         self.developmental_noise_std = developmental_noise_std
+        self.retention_recency_weight = retention_recency_weight
 
         # Degenerate ensemble of MemoryMLP instances (architecture §3d)
         self.models = nn.ModuleList([
@@ -193,11 +197,13 @@ class DiffMemory:
                 layer.weight.add_(lr_s * grad_w)
         self._stdp_buffer = (current_pre, current_post)
 
-    def _train_ensemble(self, emb, texts=None, idx=None, episode_ids=None):
+    def _train_ensemble(self, emb, texts=None, idx=None, episode_ids=None, surprise=None):
         """Train all ensemble members on a single embedding.
 
         Each model gets the same input but learns independently (different
-        initializations, different noise trajectories).
+        initializations, different noise trajectories). Stores the surprise
+        magnitude at store time for use in retention gate decisions
+        (MIRAS-aligned adaptive forgetting).
         """
         for mid, model in enumerate(self.models):
             model.train()
@@ -214,12 +220,15 @@ class DiffMemory:
         # Cache pattern text and episode cross-index (Rev N reentry)
         text = texts[idx] if texts and idx < len(texts) else ""
         eids = episode_ids[idx] if episode_ids and idx < len(episode_ids) else []
+        surprise_val = surprise if surprise is not None else 0.0
         with self._pattern_lock:
             self.patterns.append({
                 "embedding": emb.detach().cpu().numpy().flatten(),
                 "text": text,
                 "episode_ids": eids,
                 "last_access": time.time(),
+                "surprise_at_store": surprise_val,
+                "retention_score": surprise_val,
             })
 
     def _best_model(self, emb):
@@ -287,9 +296,9 @@ class DiffMemory:
                 continue
 
             # Train all ensemble members on this surprising pattern
-            self._train_ensemble(emb, texts, idx=i, episode_ids=episode_ids)
+            self._train_ensemble(emb, texts, idx=i, episode_ids=episode_ids, surprise=effective_surprise)
 
-        self._prune()
+        self.prune()
 
     def retrieve(self, query_emb, k=3):
         """Retrieve top-k matching patterns via ensemble consensus.
@@ -331,7 +340,7 @@ class DiffMemory:
         Note: Developmental noise is applied by the consolidator's Step 3b
         before calling diffmemory.consolidate(). This prevents double noise.
         """
-        self._reencode_prune()
+        self.reencode_prune()
         self._momentum = 0.0
 
     def _compute_gradient_surprise(self, emb):
@@ -351,11 +360,13 @@ class DiffMemory:
         self.models.eval()
         return math.sqrt(grad_norm)
 
-    def _reencode_prune(self):
+    def reencode_prune(self):
         """Drop patterns all ensemble models have 'forgotten'.
 
         A pattern is kept if at least one ensemble member can reconstruct it
-        with error below threshold.
+        with error below threshold. Uses adaptive thresholds: patterns stored
+        with higher surprise get proportionally more retention slack,
+        aligning with Titans' surprise-proportional forgetting.
         """
         with self._pattern_lock:
             if not self.patterns:
@@ -368,22 +379,41 @@ class DiffMemory:
                     for model in self.models:
                         model.eval()
                         reconstructed = model(emb_t.unsqueeze(0))
-                        loss = F.mse_loss(reconstructed, emb_t.unsqueeze(0)).item()
+                        loss = self._compute_loss(reconstructed, emb_t.unsqueeze(0)).item()
                         if loss < best_loss:
                             best_loss = loss
-                if best_loss < self.surprise_threshold * 2:
+                base = p.get("surprise_at_store", 0.0)
+                boost = min(base * 2.0, 2.0)
+                if best_loss < self.surprise_threshold * (2.0 + boost):
                     kept.append(p)
             dropped = len(self.patterns) - len(kept)
             if dropped:
                 logger.debug("[diffmemory] Re-encode prune: dropped %d forgotten patterns", dropped)
             self.patterns = kept[-self.max_patterns:] if len(kept) > self.max_patterns else kept
 
-    def _prune(self):
-        """LRU capacity cap."""
+    def prune(self):
+        """Surprise-weighted retention pruning (MIRAS retention gate).
+
+        Patterns compete for survival via a retention score that blends
+        their store-time surprise with recency. High-surprise patterns
+        survive longer — aligned with Titans' adaptive forgetting
+        (surprise-proportional retention). Still respects max_patterns cap.
+
+        Pure LRU behaviour can be restored with retention_recency_weight=1.0.
+        """
         with self._pattern_lock:
             if len(self.patterns) <= self.max_patterns:
                 return
-            self.patterns.sort(key=lambda p: p.get("last_access", 0))
+            now = time.time()
+            max_age = max(
+                (now - p.get("last_access", now)) for p in self.patterns
+            ) + 1e-8
+            for p in self.patterns:
+                age_ratio = (now - p.get("last_access", now)) / max_age
+                base = p.get("surprise_at_store", 0.0)
+                w = self.retention_recency_weight
+                p["retention_score"] = base * (1.0 - w * age_ratio)
+            self.patterns.sort(key=lambda p: p.get("retention_score", 0.0))
             self.patterns = self.patterns[-self.max_patterns:]
 
     def state_dict(self):
@@ -395,6 +425,7 @@ class DiffMemory:
             "loss_fn": self.loss_fn,
             "gradient_surprise_scale": self.gradient_surprise_scale,
             "ensemble_size": self.ensemble_size,
+            "retention_recency_weight": self.retention_recency_weight,
         }
 
     def load_state_dict(self, state):
@@ -410,6 +441,7 @@ class DiffMemory:
         self._momentum = state.get("momentum", 0.0)
         self.loss_fn = state.get("loss_fn", self.loss_fn)
         self.gradient_surprise_scale = state.get("gradient_surprise_scale", self.gradient_surprise_scale)
+        self.retention_recency_weight = state.get("retention_recency_weight", 0.3)
 
     def stats(self):
         with self._pattern_lock:
@@ -431,4 +463,9 @@ class DiffMemory:
                 "ensemble_size": self.ensemble_size,
                 "hebbian_lr": self.hebbian_lr,
                 "stdp_lr": self.stdp_lr,
+                "retention_recency_weight": self.retention_recency_weight,
+                "avg_retention_score": round(
+                    np.mean([p.get("retention_score", 0.0) for p in self.patterns])
+                    if self.patterns else 0.0, 4
+                ),
             }

@@ -284,7 +284,7 @@ def adam_teach_skill(context: str, action: str, reward: float = 0.8) -> dict:
 
 
 @mcp.tool(description="Run the full 8-step consolidation cycle on all accumulated episodes (human + MCP-taught).")
-def adam_consolidate(rpe: float = 1.0) -> dict:
+def adam_consolidate() -> dict:
     """Run the full 8-step cognitive consolidation cycle.
 
     Steps:
@@ -293,11 +293,11 @@ def adam_consolidate(rpe: float = 1.0) -> dict:
     3a. Abstract repeated patterns -> schemata (semantic memory)
     3b. Developmental noise: N(0, sigma^2) perturbations -> structural variation
     3c. DiffMemory update via gradient descent + Hebbian plasticity (Rev A)
-    4. Selectionist pruning: LRU + surprise-gated + degenerate ensemble fallback
+    4. Selectionist pruning: surprise-weighted retention scoring + degenerate ensemble fallback
     5. Reentry: DiffMemory patterns re-activate originating episodic traces
     6. Bayesian world model update: posterior from consolidated experiences
     7. Procedural policy update: offline RL from episodic experiences
-    8. Re-encode prune: drop DiffMemory patterns with high reconstruction error
+    8. Re-encode prune: drop DiffMemory patterns with low retention score or high reconstruction error (surprise-boosted thresholds)
 
     Same path as the metacog's REPLAY action.
 

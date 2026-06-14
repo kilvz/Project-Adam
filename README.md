@@ -32,7 +32,7 @@ Built on Qwen2.5 (0.5B/1.5B/3B) with LoRA fine-tuning, running on consumer GPUs 
 | **MetacognitiveController** | `metacog.py` | Learned MLP policy (5→32→16→5, REINFORCE), confidence estimation, strategy selection, 5 canonical actions. |
 | **LanguageInterface** | `language.py` | Dual-backend generation (local / remote API), persona builder, behavioral rules, utterance-likeness scoring. |
 | **ActionSelector** | `selector.py` | Dual-system: pattern-based fast path + world model slow path, learned Q-values, trajectory simulation. |
-| **OfflineConsolidator** | `consolidator.py` | Full 6-step cycle (TD replay → prioritize → abstract → prune → world model → procedural). Metacog-triggered. |
+| **OfflineConsolidator** | `consolidator.py` | Full 8-step cycle (replay → TD features → abstraction + noise + Hebbian → prune → reentry → world model → procedural → re-encode prune). Metacog-triggered. |
 | **DiffMemory** | `memory/diffmemory.py` | Lightweight differentiable memory — 2-layer MLP, surprise-gated storage during consolidation, fast-forward retrieval at inference. ~3MB VRAM. |
 
 ### 🚀 User-Facing
@@ -119,7 +119,7 @@ Metacognitive Controller ─┬─ Sensory Encoder (β-VAE, top-10% sparse, lear
                            ├─ Self-Play (daemon thread, 4 strategies, metacog-gated)
                            ├─ Persona Manager (list, load, switch, generate via teacher API)
                            ├─ Action Selector (dual-system: learned Q-values + trajectory simulation)
-                           └─ Offline Consolidator (6-step cycle: replay→prioritize→abstract→prune→WM→procedural)
+                            └─ Offline Consolidator (8-step cycle: replay→TD→abstract+noise+Hebbian→prune→reentry→WM→procedural→re-encode)
 ```
 
 ### Hardware Tier Adaptations
@@ -184,7 +184,7 @@ python3 -m project_adam --mcp
 | `adam_observe_entity` | Submit entity observation |
 | `adam_teach_fact` | Submit fact → assimilation/accommodation |
 | `adam_teach_skill` | Submit skill example → Q-learning |
-| `adam_consolidate` | Run 6-step consolidation cycle |
+| `adam_consolidate` | Run 8-step consolidation cycle |
 | `adam_self_play` | Control autonomous learning loop |
 | `adam_list_personas` | List available personas |
 | `adam_get_persona` | Inspect a persona's structure |

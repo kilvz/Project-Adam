@@ -6,9 +6,6 @@ from .persona import Persona
 
 logger = logging.getLogger(__name__)
 
-_CONDENSE_THRESHOLD = 10000
-_CONDENSE_TARGET = 8000
-
 _PERSONA_TIERS = {
     "small": {"max_rules": 5, "max_phrases": 5, "condense_target": 3000},
     "medium": {"max_rules": 10, "max_phrases": 10, "condense_target": 6000},

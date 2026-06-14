@@ -620,8 +620,7 @@ class TestDiffMemory:
 
     def test_reencode_prune(self):
         from project_adam.memory.diffmemory import DiffMemory
-        src = inspect.getsource(DiffMemory)
-        assert '_reencode_prune' in src
+        assert hasattr(DiffMemory, 'reencode_prune')
 
     def test_consolidate(self):
         from project_adam.memory.diffmemory import DiffMemory

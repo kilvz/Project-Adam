@@ -80,12 +80,13 @@ Per-user persistent state stored in SQLite.
 
 Lightweight differentiable memory that learns compressed patterns from episodic experiences during consolidation.
 
-- **Architecture**: 2-layer `MemoryMLP` (384→1536→384) with GELU activations, LayerNorm + residual
-- **Storage**: Patterns stored via gradient descent on MLP weights — the MLP weights ARE the memory
-- **Surprise gating**: Only stores patterns with reconstruction error above `surprise_threshold` (0.15) — prevents duplicate storage
-- **Retrieval**: Forward pass through MLP, then cosine similarity against stored pattern embeddings
-- **Training**: Updated during consolidation step 3b (`_update_diffmemory`), not during inference
+- **Architecture**: 2-layer `MemoryMLP` (384→1536→384) with GELU activations, LayerNorm + residual. Degenerate ensemble of 3 instances.
+- **Storage**: Patterns stored via gradient descent on MLP weights — the MLP weights ARE the memory. Dual learning: gradient + Hebbian plasticity + STDP.
+- **Surprise metric (Titans-aligned)**: Combined reconstruction error + gradient-norm (`||∇_θ ℓ||`). Momentum tracks surprise across patterns: `m_t = β·m_{t-1} + (1-β)·S_t`
+- **Retention gate (MIRAS-aligned)**: Patterns scored by `retention_score = surprise_at_store × (1 − w·age_ratio)` — high-surprise patterns survive pruning longer. Re-encode prune uses surprise-boosted thresholds. Configurable via `retention_recency_weight` (0.3 default; 1.0 = pure LRU).
+- **Retrieval**: Forward pass through best ensemble member, then cosine similarity against stored pattern embeddings
+- **Training**: Updated during consolidation (step 3c via `consolidator._update_diffmemory`), not during inference
 - **Inference**: No gradient computation — pure forward pass + nearest-neighbor
-- **Capacity**: Bounded by `max_patterns` (200) with LRU eviction based on usage count
+- **Capacity**: Bounded by `max_patterns` (200) with surprise-weighted retention pruning + adaptive re-encode prune
 - **VRAM**: ~3 MB total (MLP weights + gradient buffers during training)
 - **Integration**: Patterns retrieved in `chat()` and injected into `build_system_prompt()` via `user_profile["memory_patterns"]`

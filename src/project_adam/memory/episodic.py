@@ -150,10 +150,9 @@ class EpisodicMemory:
         with self._lock:
             if len(self.episodes) < _SEQUENCE_NGRAM * 2:
                 return 0
-        n = _SEQUENCE_NGRAM
-        seen = {}
-        to_remove = set()
-        with self._lock:
+            n = _SEQUENCE_NGRAM
+            seen = {}
+            to_remove = set()
             for i in range(len(self.episodes) - n + 1):
                 gram = []
                 for j in range(n):
@@ -164,7 +163,6 @@ class EpisodicMemory:
                 gram_key = hash(tuple(gram))
                 if gram_key in seen:
                     first = seen[gram_key]
-                    # Tag all episodes in this repeat as duplicates
                     for j in range(n):
                         idx = i + j
                         if idx not in to_remove:

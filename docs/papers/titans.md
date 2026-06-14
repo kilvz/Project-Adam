@@ -13,8 +13,20 @@ Over more than a decade there has been an extensive research effort on how to ef
 
 | Concept | Our Implementation |
 |---------|-------------------|
-| Neural memory = MLP weights | `memory/diffmemory.py` — `_MemoryMLP` |
-| Surprise-gated storage | `store()` with threshold gating |
+| Neural memory = MLP weights | `memory/diffmemory.py` — `_MemoryMLP` (2-layer, 384→1536→384) |
+| Surprise-gated storage | `store()` with **combined** reconstruction-error + gradient-norm threshold (`||∇_θ ℓ||`) |
 | Momentum across tokens | `_momentum = β·momentum + (1-β)·surprise` |
-| Weight decay forgetting | AdamW + re-encode prune |
-| Surprise metric (gradient norm) | Planned for v3 (currently reconstruction error) |
+| Adaptive forgetting | Surprise-scaled retention gate: patterns scored by `surprise_at_store × (1 − w·age_ratio)` — high-surprise patterns survive pruning longer |
+| Weight decay forgetting | AdamW + re-encode prune with surprise-boosted thresholds |
+| Surprise metric | Hybrid: reconstruction error + gradient-norm (Titans-style `||∇_θ ℓ||` via `_compute_gradient_surprise()`) |
+| Test-time memorization | **Not adopted** — DiffMemory updates during offline consolidation (McClelland CLS philosophy), not online per-token; all other Titans mechanisms aligned |
+
+## Key Differences
+
+| Aspect | Titans | Adam's DiffMemory |
+|--------|--------|-------------------|
+| Update trigger | Online per-token during inference | Offline during consolidation ("sleep") |
+| Surprise metric | Input-gradient norm | Recon error + parameter-gradient norm (hybrid) |
+| Memory depth | Deep (tunable layers) | 2-layer fixed |
+| Training paradigm | Parallelizable (tensorized) | Sequential per-epoch |
+| Forgetting | Adaptive surprise-proportional decay | Retention score + AdamW weight_decay + re-encode prune |

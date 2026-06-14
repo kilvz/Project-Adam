@@ -1,6 +1,6 @@
 # adam_consolidate
 
-Run the full 6-step cognitive consolidation cycle on all accumulated episodes (human + MCP-taught).
+Run the full 8-step cognitive consolidation cycle on all accumulated episodes (human + MCP-taught).
 
 ## Input Schema
 
@@ -30,14 +30,16 @@ Run the full 6-step cognitive consolidation cycle on all accumulated episodes (h
 
 `OfflineConsolidator.merge_episodes(rpe)` — identical to the metacog's REPLAY action at `agent.py:273`.
 
-### The 6 steps:
+### The 8 steps:
 
-1. **Replay**: sample episodes from memory
-2. **Prioritize**: high-RPE events first
-3. **Abstract**: compress repeated patterns into schemata (semantic memory)
-4. **Prune**: remove redundant/noisy memories
-5. **Update world model**: Bayesian update from high-reward episodes
-6. **Update procedural policies**: offline RL from prioritized experiences
+1. **Prioritized replay**: sample episodes weighted by |RPE|, interleave old + new schemata
+2. **TD feature extraction**: learn value/advantage from replay data
+3. **Abstract + noise + Hebbian**: abstract repeated patterns → schemata; developmental noise N(0, σ²) on DiffMemory; gradient descent + Hebbian + STDP
+4. **Selectionist pruning**: surprise-weighted retention scoring + adaptive re-encode prune + degenerate ensemble fallback
+5. **Reentry**: DiffMemory patterns → re-activate originating episodic traces
+6. **Bayesian world model update**: posterior from consolidated experiences
+7. **Procedural policy update**: offline RL from episodic experiences
+8. **Re-encode prune**: drop DiffMemory patterns with low retention score or high reconstruction error
 
 After this, `_lora_train_step()` picks up high-reward episodes from episodic memory and trains the LoRA adapter.
 

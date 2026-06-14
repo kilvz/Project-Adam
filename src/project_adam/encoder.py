@@ -211,7 +211,7 @@ class SensoryEncoder(_EncoderBase):
         z1 = mu1 + eps1 * std1
         z1 = self._topk_sparse(z1)
 
-        z2, mu2, logvar2, topdown_mu, topdown_logvar, kl2, precision2 = self.level2(z1)
+        _, _, _, topdown_mu, topdown_logvar, kl2, precision2 = self.level2(z1)
 
         # KL(q(z1|x) || p(z1|z2)) — Level 2's top-down replaces static prior
         q_var = torch.exp(logvar1)
@@ -231,8 +231,7 @@ class SensoryEncoder(_EncoderBase):
 
     def compute_complexity(self, x):
         if self.level2 is None:
-            _, mu_logvar = self.encoder(x).chunk(2, dim=-1)
-            mu, logvar = mu_logvar.chunk(2, dim=-1)
+            mu, logvar = self.encoder(x).chunk(2, dim=-1)
             return self._kl_with_learned_prior(mu, logvar)
 
         mu_logvar = self.encoder(x)
@@ -242,7 +241,7 @@ class SensoryEncoder(_EncoderBase):
         z1 = mu1 + eps1 * std1
         z1 = self._topk_sparse(z1)
 
-        z2, mu2, logvar2, topdown_mu, topdown_logvar, kl2, precision2 = self.level2(z1)
+        _, _, _, topdown_mu, topdown_logvar, kl2, _ = self.level2(z1)
 
         q_var = torch.exp(logvar1)
         p_var = torch.exp(topdown_logvar)

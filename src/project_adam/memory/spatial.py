@@ -326,5 +326,4 @@ class SpatialMemory:
         # For frequently visited regions, bind landmark-free place cell centres
         # closer to those positions by nudging nearest centre
         for x, y in visited:
-            cx, cy = self.place_cells.decode([1.0] * 64 if hasattr(self.place_cells, 'n_cells') else [1.0])
-            _ = cx, cy  # placeholder — refine place cell centres over time
+            self.place_cells.decode([1.0] * 64 if hasattr(self.place_cells, 'n_cells') else [1.0])

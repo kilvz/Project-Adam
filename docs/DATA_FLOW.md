@@ -253,16 +253,20 @@ agent.chat(user_input)
                 │           │ top 10 by |RPE|
                 │           └──> td_core.update(reward * 0.3, features)  ← offline RL
                 │
-                ├── STEP 3: ABSTRACT
-                │     └──> _abstract_to_skills(episodes)
+                ├── STEP 3: ABSTRACT (3a) + NOISE (3b) + DIFFMEMORY (3c)
+                │     ├── 3a: _abstract_to_skills(episodes)
                 │     │     │ find high-reward clusters (cosine sim > 0.7)
                 │     │     └──> semantic_memory.add("pattern_{id}", ...)
-                │     └──> _update_diffmemory(episodes)
-                │     │     │ score by novelty (enc_complexity + latent_loss)
-                │     │     │ top 10 → diffmemory.store()
-                │     │     └──> diffmemory.consolidate()
+                │     ├── 3b: diffmemory._add_developmental_noise()
+                │     │     └──> N(0, σ²) perturbations → structural variation
+                │     └── 3c: _update_diffmemory(episodes)
+                │           │ score by novelty (recon + gradient surprise, momentum)
+                │           │ top 10 → diffmemory.store()
+                │           └──> diffmemory.consolidate()
                 │
                 ├── STEP 4: PRUNE
+                │     ├──> diffmemory.prune()  ← surprise-weighted retention scoring
+                │     ├──> diffmemory.reencode_prune()  ← adaptive thresholds
                 │     └──> episodic_memory.prune(threshold)
                 │     └──> episodes = list(episodic.episodes)  ← refresh
                 │
@@ -332,17 +336,17 @@ agent.chat(user_input)
                [SpatialMemory]     [DiffMemory]
                • 17-relation KG    • 2-layer MLP
                • conflict detect   • surprise-gated
-               • inverse inference • LRU pruning
+                • inverse inference • surprise-weighted retention scoring
                                     • momentum buffer
                     │                    │
                [OfflineConsolidator]
-               • 6-step cycle (replay→prioritize→abstract→prune→WM→procedural)
+                • 8-step cycle (replay→TD→abstract+noise+Hebbian→prune→reentry→WM→procedural→re-encode)
                • DiffMemory update (step 3b)
                • cross-user distillation
                • phrase clustering
                     │
                [OfflineConsolidator]
-               • 6-step cycle
+                • 8-step cycle
                     │
                [UserProfileManager]
                • per-user LoRA
@@ -372,7 +376,7 @@ agent.chat(user_input)
 | SemanticMemory | Graph (dict) | memory/semantic.py | {schema_id: {category, slots, assimilations, ...}} |
 | ProceduralMemory | List | memory/procedural.py | skills: {pattern, action, q_value, failures}, chunks |
 | SpatialMemory | List of triples | memory/spatial.py | (subject, relation, object) 17 relations |
-| DiffMemory | MLP weights | memory/diffmemory.py | 2-layer MemoryMLP, 200 pattern buffer, momentum buffer |
+| DiffMemory | MLP weights | memory/diffmemory.py | 2-layer MemoryMLP (ensemble ×3), 200 pattern buffer, momentum buffer, retention scores |
 | WorldModel | Dict of dicts | world_model.py | {entity: {property: (mean, variance, count)}}, causal_graph, transitions |
 | UserProfileManager | Dict of dicts | profiles.py | {name: {topics, custom_rules, rule_weights, q_history, ...}} |
 | Persona | Markdown parsed | persona.py | essence, behavioral_rules, tone_phrases, identity |

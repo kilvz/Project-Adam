@@ -88,10 +88,6 @@ class SelfPlayLearner:
 
     # ── Spaced repetition scheduling (Rev O) ───────────────────────
 
-    def _schedule_key(self, strategy, category):
-        """Generate a unique schedule key for a topic."""
-        return f"{strategy}:{category}"
-
     def _ensure_scheduled(self, key, strategy):
         """Add a new topic to the schedule if not already tracked."""
         if key not in self._schedule:
@@ -276,7 +272,6 @@ class SelfPlayLearner:
 
     def _extract_topic_key(self, query, strategy):
         """Extract a schedule-friendly topic key from a query and strategy."""
-        import re as _re
         # Strip common prefixes
         clean = query.lower().replace("explain ", "").replace("what is ", "").replace("how do i handle ", "").replace("teach me about ", "").strip().rstrip("?.!")
         # Take first significant noun phrase (up to 3 words)
@@ -348,9 +343,9 @@ class SelfPlayLearner:
                 if target_cat in cat.lower().replace(" ", "_"):
                     candidates.append((1.0, cat))
             if not candidates:
-                candidates = [(s.get("prediction_error", 1.0), s.get("category", "unknown")) for sid, s in schemas.items()]
+                candidates = [(s.get("prediction_error", 1.0), s.get("category", "unknown")) for _, s in schemas.items()]
         else:
-            for sid, s in schemas.items():
+            for _, s in schemas.items():
                 pe = s.get("prediction_error", 1.0)
                 oc = s.get("observed_count", 0)
                 if pe > 0.2 or oc < 3:
@@ -401,12 +396,12 @@ class SelfPlayLearner:
         if topic_key and topic_key.startswith("procedural:"):
             # Specific skill requested
             target_kw = topic_key[len("procedural:"):]
-            for sid, skill in skills.items():
+            for _, skill in skills.items():
                 kw = " ".join(skill.keywords)
                 if target_kw in kw.lower().replace(" ", "_"):
                     candidates.append((skill.q_value, kw))
         else:
-            for sid, skill in skills.items():
+            for _, skill in skills.items():
                 if skill.q_value < 0.3 or skill.success_rate < 0.5:
                     keywords = " ".join(skill.keywords)
                     candidates.append((skill.q_value, keywords))
@@ -468,7 +463,7 @@ class SelfPlayLearner:
         if not self._query_history or not self.agent.episodic_memory.embedder:
             return exact_deduped
         result = []
-        for q in queries:
+        for q in exact_deduped:
             q_emb = self.agent.episodic_memory.encode(q)
             is_dup = False
             for recent in list(self._query_history):

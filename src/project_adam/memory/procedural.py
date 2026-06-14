@@ -7,7 +7,6 @@ logger = logging.getLogger(__name__)
 
 _SKILL_WORDS = re.compile(r"\w+")
 _CHUNK_MIN_COUNT = 3      # Min repetitions to chunk into a macro-skill
-_CHUNK_SIM_THRESHOLD = 0.65  # Embedding similarity for context matching
 _TRANSFER_SIM_THRESHOLD = 0.7  # Similarity threshold for skill transfer
 
 

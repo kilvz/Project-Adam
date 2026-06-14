@@ -36,7 +36,7 @@ Start, stop, restart, or check status of the autonomous self-play learning loop.
 
 `CognitiveAgent.toggle_self_play(action)` → `SelfPlayLearner.start()/stop()`.
 
-The thread generates (query, teacher_response) pairs into episodic memory during idle time. The metacog's REPLAY action consolidates them through the full 6-step cycle. The thread is gated by the metacog — it only generates when `last_action` is `EXPLORE` or `ASK_FOR_HELP` (Section 5).
+The thread generates (query, teacher_response) pairs into episodic memory during idle time. The metacog's REPLAY action consolidates them through the full 8-step cycle. The thread is gated by the metacog — it only generates when `last_action` is `EXPLORE` or `ASK_FOR_HELP` (Section 5).
 
 ### Self-play strategies
 

@@ -40,7 +40,7 @@ Project-Adam/
 │   ├── sfl.py                   # SFLModule (7 social features, Rescorla-Wagner)
 │   ├── encoder.py               # SensoryEncoder (β-VAE, learned prior, top-k sparse)
 │   ├── world_model.py           # WorldModel (Bayesian conjugate, causal graph)
-│   ├── consolidator.py          # OfflineConsolidator (full 6-step cycle)
+│   ├── consolidator.py          # OfflineConsolidator (full 8-step cycle)
 │   ├── search.py                # WebSearch (DDGS + Wikipedia, cached)
 │   ├── persona.py               # Persona system (28KB max)
 │   ├── profiles.py              # UserProfileManager

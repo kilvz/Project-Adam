@@ -45,12 +45,12 @@ async with stdio_client(StdioClientParameters(
 
 | Tool | Architecture path | What it does |
 |---|---|---|
-| `adam_consolidate` | `OfflineConsolidator.merge_episodes()` — full 6-step cycle | Consolidate all episodes |
+| `adam_consolidate` | `OfflineConsolidator.merge_episodes()` — full 8-step cycle | Consolidate all episodes |
 | `adam_self_play` | `SelfPlayLearner.start()/stop()` | Control autonomous loop |
 
 ## Architecture rule
 
-> All training data flows through `EpisodicMemory` → `OfflineConsolidator.merge_episodes()` (6-step cycle with RPE prioritization) → `_lora_train_step()`. No supervised bypass, no weight injection.
+> All training data flows through `EpisodicMemory` → `OfflineConsolidator.merge_episodes()` (8-step cycle with RPE prioritization) → `_lora_train_step()`. No supervised bypass, no weight injection.
 
 ## Data flow for a typical training session
 
@@ -58,7 +58,7 @@ async with stdio_client(StdioClientParameters(
 1. adam_teach(query, response, reward=0.9)      # submit a learning pair
 2. adam_observe_entity(entity="rl", attribute="difficulty", value=0.7)  # update world model
 3. adam_teach_fact(category="AI", fact="RL uses rewards")  # update semantic memory
-4. adam_consolidate(rpe=1.0)                       # run 6-step cycle → LoRA training
+4. adam_consolidate(rpe=1.0)                       # run 8-step cycle → LoRA training
 5. adam_query_knowledge(topic="reinforcement learning")  # inspect what Adam learned
 ```
 

@@ -124,11 +124,11 @@ flowchart TB
         C3a["3a. Abstract patterns → schemata<br/>(semantic memory)"]
         C3b["3b. Developmental noise N(0, σ²)<br/>structural variation (Rev N)"]
         C3c["3c. DiffMemory update<br/>gradient descent + Hebbian plasticity<br/>Δw = lr(pre·post − decay·w) + STDP"]
-        C4["4. Selectionist pruning<br/>LRU eviction + surprise-gated retention<br/>Degenerate ensemble fallback (×3)"]
+        C4["4. Selectionist pruning<br/>Surprise-weighted retention scoring<br/>Degenerate ensemble fallback (×3)"]
         C5["5. Reentry<br/>patterns → re-activate episodic traces"]
         C6["6. Bayesian world model update<br/>posterior from consolidated experiences"]
         C7["7. Procedural policy update<br/>offline RL from episodic experiences"]
-        C8["8. Re-encode prune<br/>drop patterns with high recon error"]
+        C8["8. Re-encode prune<br/>drop patterns all ensemble members<br/>failed to reconstruct (surprise-boosted thresholds)"]
         C1 --> C2 --> C3a --> C3b --> C3c --> C4 --> C5 --> C6 --> C7 --> C8
     end
 

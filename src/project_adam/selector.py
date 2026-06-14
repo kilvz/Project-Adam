@@ -58,6 +58,8 @@ class ActionSelector:
         self.persona = persona
         self.td_core = td_core
         self._last_meta_action = "proceed"
+        self._last_efe_state = None
+        self._last_efe_policy = None
         self._fast_q = {}
         self._last_fast_intent = None
         self._last_fast_idx = None
@@ -76,14 +78,10 @@ class ActionSelector:
         if intent is None:
             return None, None, None
         qs = self._fast_q.get(intent, [0.5])
-        if not qs:
-            return None, None, None
         responses = _RESPONSES.get(intent, [])
         if intent == "farewell":
             close = self.persona.get_closing() if self.persona else "Take care!"
             return close, intent, 0
-        if not responses:
-            return None, None, None
         # Anchoring heuristic (Rev F): bias fast path toward prior intent
         idx = max(range(len(qs)), key=lambda i: qs[i])
         if self._last_fast_intent == intent and self._last_fast_idx is not None:
@@ -98,6 +96,12 @@ class ActionSelector:
             qs[idx] = max(0.0, min(1.0, qs[idx]))
             self._last_fast_intent = None
             self._last_fast_idx = None
+
+    def record_efe_outcome(self, actual_reward):
+        if self._last_efe_state is not None and self._last_efe_policy is not None:
+            self.world_model.record_outcome(self._last_efe_state, self._last_efe_policy, actual_reward)
+            self._last_efe_state = None
+            self._last_efe_policy = None
 
     def _availability_bias(self, user_input):
         """Availability heuristic (Rev F): recency-weighted episode sampling.
@@ -189,12 +193,6 @@ class ActionSelector:
             if not self.children:
                 return None
             return max(self.children.values(), key=lambda c: c.ucb1(exploration_constant))
-
-        def best_entity(self):
-            """Get the entity with the highest average value across all children."""
-            if not self.children:
-                return self.entity
-            return max(self.children.values(), key=lambda c: c.value / max(c.visits, 1)).entity
 
     def _tree_search(self, user_input, depth=3, simulations=10):
         """Full MCTS with UCB1 selection, expansion, and backpropagation.
@@ -330,7 +328,8 @@ class ActionSelector:
                 high_uncertainty.append((e, round(u, 2)))
         parts = []
         if high_uncertainty:
-            parts.append("Uncertain about: " + ", ".join(f"{n}(σ={u})" for n, u in high_uncertainty))
+            uncertain_items = [n for n, _ in high_uncertainty]
+            parts.append("Uncertain about: " + ", ".join(uncertain_items))
         causal = self.world_model.get_causal_graph()
         input_entities = set(e.lower() for e in entities)
         relevant_edges = [
@@ -345,7 +344,7 @@ class ActionSelector:
     def _build_state_vector(self, user_profile, confidence, uncertainty, sfl_q):
         """Build a 7-dim state vector for the EFE outcome predictor."""
         sentiment = user_profile.get("avg_sentiment", 0.0) if user_profile else 0.0
-        engagement = min(1.0, 0.5)  # placeholder — caller can override
+        engagement = min(1.0, user_profile.get("interaction_count", 0) / 50.0) if user_profile else 0.0
         interaction_norm = min(1.0, user_profile.get("interaction_count", 0) / 100.0) if user_profile else 0.0
         c = confidence if confidence is not None else 0.5
         u = uncertainty if uncertainty is not None else 0.5
@@ -373,11 +372,9 @@ class ActionSelector:
             )
 
             # Anchoring heuristic (Rev F): bias toward prior state anchor
-            if self._prior_anchor is not None and means is not None:
-                anchor = self._prior_anchor.to(means.device)
-                sims = torch.cosine_similarity(means.unsqueeze(-1), anchor.unsqueeze(0).unsqueeze(-1), dim=0)
-                anchor_bonus = 0.05 * sims  # small bonus (lower EFE) for anchor-similar outcomes
-                g_vals = g_vals - anchor_bonus
+            # Note: outcome predictor outputs scalar values (not state vectors) so
+            # per-policy state similarity is not computable — anchoring is a no-op
+            # until a state-to-state predictor is added.
 
             best_idx = torch.argmin(g_vals).item()
             best_action = _CANONICAL_ACTIONS[best_idx]
@@ -444,10 +441,10 @@ class ActionSelector:
         # Update anchoring heuristic: prior state = current state vector
         self._prior_anchor = state_vector.detach().clone()
 
-        # Record outcome for predictor training (will be updated after reward received)
+        # Store for EFE outcome backfill (actual reward recorded after select() returns)
         if g_vals is not None and meta_action in _POLICY_EMBEDDINGS:
-            chosen_policy = _POLICY_EMBEDDINGS[meta_action]
-            self.world_model.record_outcome(state_vector, chosen_policy, 0.0)  # placeholder
+            self._last_efe_state = state_vector.detach().clone()
+            self._last_efe_policy = _POLICY_EMBEDDINGS[meta_action]
 
         traj_data = self._simulate_trajectories(user_input)
         if traj_data is not None:
@@ -519,7 +516,6 @@ class ActionSelector:
 
         # Somatic bias (Rev G): graded sigmoid alpha = sigma((0.5 - confidence) * 10)
         # modulates fast path decision — more uncertainty -> stronger gut feel
-        import math
         alpha = 1.0 / (1.0 + math.exp(-(0.5 - confidence) * 10.0))
         # Fast path threshold: confidence must exceed threshold + somatic modulation
         # Positive somatic_bias (good gut feel) -> more likely fast path

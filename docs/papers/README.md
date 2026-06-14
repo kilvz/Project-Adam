@@ -13,15 +13,15 @@ Papers referenced by Project Adam's COGNET architecture and DiffMemory implement
 
 ```
 Titans Neural Memory ──────────→ DiffMemory (memory/diffmemory.py)
-  ├─ MLP as memory              ✅ _MemoryMLP (2-layer, depth configurable)
-  ├─ Surprise metric             ✅ Reconstruction error (v3: gradient magnitude)
-  ├─ Momentum                    ✅ _momentum buffer
-  └─ Adaptive forgetting         ✅ AdamW + re-encode prune (v3: learned decay head)
+  ├─ MLP as memory              ✅ _MemoryMLP (2-layer, depth configurable, ensemble of 3)
+  ├─ Surprise metric             ✅ Combined: reconstruction error + gradient-norm (||∇_θ ℓ||)
+  ├─ Momentum                    ✅ _momentum buffer (β·m + (1-β)·S)
+  └─ Adaptive forgetting         ✅ Surprise-scaled retention gate + re-encode prune
 
 MIRAS Framework ───────────────→ DiffMemory design choices
-  ├─ Attentional bias (MSE)      ✅ MSE loss (v3: +Huber/YAAD option)
-  ├─ Retention gate              ✅ Weight decay (v3: +learned head)
-  └─ Memory algorithm            ✅ AdamW optimizer
+  ├─ Attentional bias            ✅ MSE (default) + Huber (loss_fn="huber")
+  ├─ Retention gate              ✅ Surprise-scaled retention score + AdamW weight_decay
+  └─ Memory algorithm            ✅ AdamW + Hebbian plasticity dual signal
 ```
 
 ## Brain & Behavior Foundations (Verified Research)
@@ -67,4 +67,4 @@ Referenced in `architecture.md` — full details in [brain-behavior-foundations.
 
 | File | Topic |
 |------|-------|
-| [architecture-revision-report.md](architecture-revision-report.md) | 17-paper gap analysis → 15 revisions across 4 phases; preserves 57/57 architecture tests |
+| [architecture-revision-report.md](../history/architecture-revision-report.md) | 17-paper gap analysis → 15 revisions across 4 phases; preserves 57/57 architecture tests |

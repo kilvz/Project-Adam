@@ -4,12 +4,8 @@ logger = logging.getLogger(__name__)
 
 # Consolidation weights for the 8-step cycle (architecture Rev N)
 _REPLAY_WEIGHT = 0.25       # 1. Prioritized replay (RPE-weighted, interleave new+old)
-_TD_WEIGHT = 0.10           # 2. TD feature extraction
 _ABSTRACT_WEIGHT = 0.15     # 3a. Abstract patterns → schemata
-_DEVELOPMENTAL_WEIGHT = 0.05 # 3b. Developmental noise
-_HEBBIAN_WEIGHT = 0.10      # 3c. DiffMemory dual update (gradient + Hebbian)
-_PRUNE_WEIGHT = 0.10        # 4. Selectionist pruning (LRU + surprise + degenerate)
-_REENTRY_WEIGHT = 0.10      # 5. Reentry
+_PRUNE_WEIGHT = 0.10        # 4. Selectionist pruning (surprise-weighted retention + degenerate)
 _WM_WEIGHT = 0.10           # 6. Bayesian world model update
 _PROCEDURAL_WEIGHT = 0.05   # 7. Procedural policy update
 
@@ -22,7 +18,7 @@ class OfflineConsolidator:
     3a. Abstract repeated patterns → schemata (semantic memory)
     3b. Developmental noise N(0, σ²) for structural variation
     3c. DiffMemory update (gradient descent + Hebbian plasticity)
-    4.  Selectionist pruning (LRU + surprise-gated + degenerate ensemble)
+    4.  Selectionist pruning (surprise-weighted retention + degenerate ensemble)
     5.  Reentry (patterns re-activate originating episodic traces)
     6.  Bayesian world model update
     7.  Procedural policy update
@@ -234,18 +230,16 @@ class OfflineConsolidator:
                                 used.add(j)
                     clusters.append(cluster)
                 
-                    # Abstract each cluster into a semantic schema
-                    for cluster_id, cluster in enumerate(clusters):
-                        if len(cluster) >= 2:  # Only abstract repeated patterns
-                            # Store as semantic schema (architecture: step 3 abstracts
-                            # repeated patterns into schemata, not procedural skills)
-                            context_example = cluster[0][0]
-                            category = f"pattern_{cluster_id}"
-                            self.semantic.add(category, context_example[:200])
-                            logger.debug(
-                                f"[consolidate-abstract] Cluster {cluster_id}: "
-                                f"{len(cluster)} examples → schema '{category}'"
-                            )
+                # Abstract each cluster into a semantic schema (outside outer loop)
+                for cluster_id, cluster in enumerate(clusters):
+                    if len(cluster) >= 2:
+                        context_example = cluster[0][0]
+                        category = f"pattern_{cluster_id}"
+                        self.semantic.add(category, context_example[:200])
+                        logger.debug(
+                            f"[consolidate-abstract] Cluster {cluster_id}: "
+                            f"{len(cluster)} examples → schema '{category}'"
+                        )
             except Exception as e:
                 logger.warning(f"[consolidate-abstract] Error: {e}")
 
@@ -308,12 +302,14 @@ class OfflineConsolidator:
         
         # Let episodic memory prune itself (uses reward threshold, weighted by _PRUNE_WEIGHT)
         self.episodic.prune(threshold=0.2 * (1 - _PRUNE_WEIGHT))
-        logger.debug("[consolidate] Pruned episodic memory")
+        if self.diffmemory is not None:
+            self.diffmemory.prune()
+        logger.debug("[consolidate] Pruned episodic memory and diffmemory")
 
-    # ========== STEP 5: UPDATE WORLD MODEL ==========
+    # ========== STEP 6: UPDATE WORLD MODEL ==========
     def _update_world_model(self, episodes):
         """
-        STEP 5: Update Bayesian world model from consolidated experiences.
+        STEP 6: Update Bayesian world model from consolidated experiences.
         """
         if self.world_model is None:
             return
@@ -328,16 +324,14 @@ class OfflineConsolidator:
                 confidence = ep.get("reward", 0.5)
                 self.world_model.observe_from_text(text, confidence=confidence)
         
-        # Consolidate world model (prune low-confidence beliefs)
-        if self.world_model:
-            self.world_model.consolidate()
+        self.world_model.consolidate()
         
         logger.debug("[consolidate] Updated world model")
 
-    # ========== STEP 6: UPDATE PROCEDURAL POLICIES ==========
+    # ========== STEP 7: UPDATE PROCEDURAL POLICIES ==========
     def _update_procedural_policies(self, episodes):
         """
-        STEP 6: Consolidate episodic experiences into procedural skills.
+        STEP 7: Consolidate episodic experiences into procedural skills.
         
         This is the offline RL step: we update procedural memory
         from batches of high-reward, high-RPE episodes.
@@ -389,7 +383,7 @@ class OfflineConsolidator:
         if len(texts) < 3:
             return
         try:
-            clusters = self.semantic.phrase_cluster(texts)
+            clusters = self.semantic.phrase_cluster(texts) or []
             for phrase in clusters[:5]:
                 self.semantic.add("pattern", phrase[:200])
             logger.debug(f"[consolidate] Clustered {len(clusters)} patterns")
@@ -434,7 +428,7 @@ class OfflineConsolidator:
             self.diffmemory.consolidate()
 
         # ===== STEP 4: SELECTIONIST PRUNING =====
-        logger.info("[Step 4] Selectionist pruning (LRU + surprise + degenerate)...")
+        logger.info("[Step 4] Selectionist pruning (surprise-weighted retention + degenerate)...")
         self._prune_memories()
         compressed = self.episodic.compress_sequences()
         if compressed:
@@ -456,7 +450,7 @@ class OfflineConsolidator:
         # ===== STEP 8: RE-ENCODE PRUNE =====
         logger.info("[Step 8] Re-encode prune...")
         if self.diffmemory is not None:
-            self.diffmemory._reencode_prune()
+            self.diffmemory.reencode_prune()
 
         # ===== BONUS: DISTILLATION, CLUSTERING & PREDICTOR TRAINING =====
         logger.info("[Bonus] Distilling cross-user patterns...")
