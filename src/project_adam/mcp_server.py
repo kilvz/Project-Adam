@@ -301,9 +301,6 @@ def adam_consolidate() -> dict:
 
     Same path as the metacog's REPLAY action.
 
-    Args:
-        rpe: Reward prediction error weight (default 1.0).
-
     Returns:
         Dict with pre/post consolidation stats.
     """

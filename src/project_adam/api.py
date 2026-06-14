@@ -18,6 +18,12 @@ app = FastAPI(title="Project Adam API", version="1.0.0")
 
 MODEL_ID = "adam-cognet"
 
+# ── Mount MCP SSE transport for persistent MCP access ───────────────
+from .mcp_server import mcp as _mcp_server  # noqa: E402
+_mcp_sse_app = _mcp_server.sse_app()
+app.mount("/mcp", _mcp_sse_app)
+logger.info("MCP SSE transport mounted at /mcp (endpoints: /mcp/sse, /mcp/messages/)")
+
 
 def get_agent():
     return get_cached_agent()

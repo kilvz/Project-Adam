@@ -387,7 +387,7 @@ class ActionSelector:
             return meta_action or "proceed", None
 
     def _build_instruction(self, meta_action, confidence, traj_score,
-                            wm_state, somatic_bias, time_pressure):
+                            wm_state, somatic_bias, time_pressure, persona=None):
         parts = []
         directive_map = {
             "ASK_FOR_HELP": "Ask a question to understand more.",
@@ -411,6 +411,10 @@ class ActionSelector:
             parts.append("Be concise.")
         if wm_state and isinstance(wm_state, str) and len(wm_state) > 3:
             parts.append(f"Context: {wm_state[:100]}")
+        # Persona-aware modulation (Rev F): inject top rule if available
+        if persona and persona.behavior_rules:
+            top = persona.behavior_rules[0]
+            parts.append(f"If {top[0][:80].lower()} → {top[1][:80].lower()}.")
         return " ".join(parts)
 
     def _slow_path(self, user_input, context=None, user_profile=None,
@@ -488,7 +492,7 @@ class ActionSelector:
 
         instruction = self._build_instruction(
             meta_action, confidence, traj_score, wm_state,
-            somatic_bias, time_pressure,
+            somatic_bias, time_pressure, persona=self.persona,
         )
 
         if traj_score is not None:

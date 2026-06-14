@@ -13,6 +13,8 @@ import torch
 import numpy as np
 from unittest.mock import patch, MagicMock
 
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+
 
 # ---------------------------------------------------------------------------
 # Fixtures — same pattern as test_integration.py
@@ -412,8 +414,9 @@ class TestPhase4CrossSession:
         for i in range(5):
             agent.chat(f"Bob user with input {i}")
 
+        pre_count = agent.consolidator._consolidation_count
         agent.consolidator.merge_episodes()
 
-        assert agent.consolidator._consolidation_count == 1
+        assert agent.consolidator._consolidation_count == pre_count + 1
         # Consolidation should not crash with multi-user data
         # (episodes may increase due to _distill_cross_user_patterns)

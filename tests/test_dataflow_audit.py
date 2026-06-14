@@ -17,6 +17,7 @@ Checks:
 """
 
 import ast
+import torch
 import pytest
 
 
@@ -158,6 +159,7 @@ class TestDataFlow:
         assert "working_memory.clear" in src or "clear()" in src, \
             "WorkingMemory.clear must be called in agent"
 
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
     def test_data_flow_integrity(self):
         """End-to-end: test that all signals produce non-None values in the prompt."""
         import tempfile
