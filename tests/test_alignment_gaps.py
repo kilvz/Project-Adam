@@ -165,3 +165,65 @@ def test_agent_image_and_audio_helpers_delegate():
     samples = np.zeros(16000, dtype=np.float32)
     assert agent.process_audio(samples=samples) == {"ok": True}
     assert seen["audio"].shape == (1024,)
+
+
+# ── Wiring that was previously dead ─────────────────────────────────
+
+
+def test_efe_predictor_exists_and_becomes_active():
+    from project_adam.selector import ActionSelector
+    from project_adam.world_model import WorldModel
+
+    wm = WorldModel()
+    assert wm._outcome_predictor is not None, "EFE predictor must exist from init"
+
+    selector = object.__new__(ActionSelector)
+    selector.world_model = wm
+    state = torch.tensor([0.1] * 7)
+
+    _, g_values = selector._efe_select_action(state, "proceed")
+    assert g_values is None, "a random predictor must not steer decisions"
+
+    for i in range(40):
+        wm.record_outcome(torch.rand(7), torch.rand(5), 0.1 * (i % 5))
+
+    assert wm._outcome_train_steps > 0
+    _, g_values = selector._efe_select_action(state, "proceed")
+    assert g_values is not None and len(g_values) == 5
+
+
+def test_td_update_uses_probability_weighting():
+    from project_adam.rl_core import TDCore
+
+    features = [0.2] * 7
+    torch.manual_seed(0)
+    high = TDCore(n_features=7)
+    torch.manual_seed(0)
+    low = TDCore(n_features=7)
+
+    # First call only seeds last_features (returns 0.0).
+    high.update(0.5, features)
+    low.update(0.5, features)
+
+    before_high = high.value_net.fc[0].weight.detach().clone()
+    high.update(0.5, features, probability=1.0)
+    delta_high = float((high.value_net.fc[0].weight.detach() - before_high).abs().sum())
+
+    before_low = low.value_net.fc[0].weight.detach().clone()
+    low.update(0.5, features, probability=0.2)
+    delta_low = float((low.value_net.fc[0].weight.detach() - before_low).abs().sum())
+
+    assert delta_low < delta_high
+
+
+def test_spatial_relations_anchor_entities_and_train_grid():
+    from project_adam.memory.spatial import SpatialMemory
+
+    sm = SpatialMemory()
+    sm.add("lamp", "left", "desk")
+    assert len(sm._position_history) >= 2
+    assert sm.place_cells.get_landmark("lamp") is not None
+
+    phases_before = sm.grid_cells.phases.detach().clone()
+    sm.consolidate()
+    assert not torch.allclose(phases_before, sm.grid_cells.phases.detach())

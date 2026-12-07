@@ -363,6 +363,10 @@ class ActionSelector:
             return meta_action or "proceed", None
         if not hasattr(self.world_model, '_outcome_predictor') or self.world_model._outcome_predictor is None:
             return meta_action or "proceed", None
+        # Do not let a randomly initialised predictor steer decisions: wait
+        # until it has seen enough (state, policy, outcome) triples.
+        if getattr(self.world_model, "_outcome_train_steps", 0) < 2:
+            return meta_action or "proceed", None
 
         try:
             policies = torch.stack([_POLICY_EMBEDDINGS[a] for a in _CANONICAL_ACTIONS])
@@ -445,11 +449,6 @@ class ActionSelector:
         # Update anchoring heuristic: prior state = current state vector
         self._prior_anchor = state_vector.detach().clone()
 
-        # Store for EFE outcome backfill (actual reward recorded after select() returns)
-        if g_vals is not None and meta_action in _POLICY_EMBEDDINGS:
-            self._last_efe_state = state_vector.detach().clone()
-            self._last_efe_policy = _POLICY_EMBEDDINGS[meta_action]
-
         traj_data = self._simulate_trajectories(user_input)
         if traj_data is not None:
             traj_score = traj_data["score"]
@@ -497,6 +496,13 @@ class ActionSelector:
 
         if traj_score is not None:
             temperature = max(0.3, min(0.9, temperature + traj_score * 0.1 + (traj_uncertainty or 0) * 0.05))
+
+        # Record the (state, policy) of the action actually taken so the
+        # outcome predictor learns from every slow-path decision, not only
+        # from turns where EFE was already confident.
+        if meta_action in _POLICY_EMBEDDINGS:
+            self._last_efe_state = state_vector.detach().clone()
+            self._last_efe_policy = _POLICY_EMBEDDINGS[meta_action]
 
         messages = [{"role": "user", "content": user_input}]
         reply, used_search, web_context = self.language.generate(

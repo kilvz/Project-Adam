@@ -383,7 +383,10 @@ class CognitiveAgent:
             OUTCOME_CONFIG["outcome_weight"] * outcome
             + OUTCOME_CONFIG["prior_weight"] * prior))
         ref_point = self.current_profile.get("avg_sentiment", 0.0) if self.current_profile else 0.0
-        rpe = self.td_core.update(reward, td_features, reference_point=ref_point)
+        rpe = self.td_core.update(
+            reward, td_features, reference_point=ref_point,
+            probability=float(self.metacognitive._last_confidence or 0.5),
+        )
 
         if self.episodic_memory.episodes:
             self.episodic_memory.episodes[-1].update({

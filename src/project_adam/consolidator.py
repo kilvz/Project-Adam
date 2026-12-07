@@ -325,7 +325,15 @@ class OfflineConsolidator:
                 self.world_model.observe_from_text(text, confidence=confidence)
         
         self.world_model.consolidate()
-        
+        # Offline training of the EFE outcome predictor (Rev M) alongside the
+        # Bayesian updates, so the selector has a calibrated predictor even
+        # after a quiet period.
+        if hasattr(self.world_model, "train_outcome_predictor"):
+            try:
+                self.world_model.train_outcome_predictor()
+            except Exception:
+                logger.debug("[consolidate] outcome predictor training failed", exc_info=True)
+
         logger.debug("[consolidate] Updated world model")
 
     # ========== STEP 7: UPDATE PROCEDURAL POLICIES ==========

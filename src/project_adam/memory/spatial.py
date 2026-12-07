@@ -1,3 +1,4 @@
+import hashlib
 import math
 import re
 import threading
@@ -242,6 +243,38 @@ class SpatialMemory:
             inverse = _INVERSE_MAP.get(relation.lower())
             if inverse and inverse != relation.lower():
                 self._triples.append((entity_b.lower(), inverse, entity_a.lower()))
+        # Anchor both entities in the metric layer, so grid/place cells are
+        # driven by real conversations and not only by manual API calls.
+        self.observe_entity(entity_a)
+        self.observe_entity(entity_b)
+
+    @staticmethod
+    def _entity_coords(name):
+        """Stable metric anchor for an entity (deterministic across sessions)."""
+        digest = hashlib.sha256(str(name).lower().encode("utf-8")).digest()
+        x = int.from_bytes(digest[:4], "little") / 2**32
+        y = int.from_bytes(digest[4:8], "little") / 2**32
+        return x, y
+
+    def observe_entity(self, name):
+        """Move the agent to an entity's anchor and bind it as a landmark.
+
+        This is the symbolic -> metric link: relations between entities give
+        the agent a trajectory, which `consolidate()` replays to train the
+        grid cells (architecture §3d, Rev B).
+        """
+        name = str(name).strip()
+        if not name:
+            return
+        x, y = self._entity_coords(name)
+        with self._lock:
+            # Record the anchor as a visited location for replay; the agent's
+            # own position only moves via set_position()/path_integrate().
+            self._position_history.append((x, y, "entity"))
+            if len(self._position_history) > 200:
+                self._position_history = self._position_history[-100:]
+        if self.place_cells.get_landmark(name) is None:
+            self.place_cells.add_landmark(name, x, y)
 
     def traverse(self, entity, relation, max_hops=3):
         seen = set()

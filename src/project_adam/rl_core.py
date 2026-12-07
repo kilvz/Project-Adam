@@ -162,7 +162,8 @@ class TDCore:
             logits = self.actor_net(t).squeeze(0)
             return F.softmax(logits, dim=-1).numpy()
 
-    def update(self, reward, next_features, action_idx=None, reference_point=0.0):
+    def update(self, reward, next_features, action_idx=None, reference_point=0.0,
+               probability=None):
         f_now = torch.as_tensor(next_features, dtype=torch.float32).unsqueeze(0)
 
         with self._lock:
@@ -194,7 +195,10 @@ class TDCore:
             for i, g in enumerate(grad_v):
                 self.eligibility[i] = self.gamma * self.lmbda * self.eligibility[i] + g.detach()
 
-            delta = td_error.detach()
+            # Probability weighting (architecture §4a): w(p) scales the update,
+            # so low-confidence outcomes move the value function less.
+            w_p = probability_weight(probability) if probability is not None else 1.0
+            delta = (w_p * td_error).detach()
             with torch.no_grad():
                 for i, p in enumerate(self.value_net.parameters()):
                     if i in self.eligibility:

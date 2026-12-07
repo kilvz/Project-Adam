@@ -48,6 +48,11 @@ class WorldModel:
         self._prior_var = prior_var
         self._obs_var = obs_var
         self._transition_var = transition_var
+        # EFE needs an outcome predictor from the start; otherwise the
+        # selector's lazy check can never be satisfied (it only called efe(),
+        # which was the only thing that created the predictor).
+        self._outcome_train_steps = 0
+        self._ensure_outcome_predictor()
 
     def _compute_obs_var(self, confidence, speaker_likelihood=None):
         """Compute observation variance from confidence and optional speaker likelihood.
@@ -158,6 +163,7 @@ class WorldModel:
                 self._outcome_predictor.parameters(), lr=1e-3,
             )
             self._outcome_predictor_buffer = []
+            self._outcome_train_steps = getattr(self, "_outcome_train_steps", 0)
 
     def efe(self, state_vector, policy_matrix, prior_mean=0.0, prior_logvar=0.0):
         """Compute expected free energy G(π) for each candidate policy.
@@ -188,7 +194,7 @@ class WorldModel:
         #   H = 0.5*log(2πσ²_p) + (σ²_q + (μ_q - μ_p)²) / (2σ²_p)
         #   G_pragmatic = -H  (negate because EFE = -H - IG)
         var = torch.exp(logvar)
-        var_prior = torch.exp(prior_logvar)
+        var_prior = math.exp(prior_logvar)
         cross_entropy = 0.5 * prior_logvar + (var + (mean - prior_mean) ** 2) / (2.0 * var_prior)
         pragmatic = -cross_entropy
 
@@ -215,6 +221,10 @@ class WorldModel:
         })
         if len(self._outcome_predictor_buffer) > 500:
             self._outcome_predictor_buffer = self._outcome_predictor_buffer[-300:]
+        # Online training once there is enough experience; every 8 outcomes.
+        if (len(self._outcome_predictor_buffer) >= 32
+                and len(self._outcome_predictor_buffer) % 8 == 0):
+            self.train_outcome_predictor()
 
     def train_outcome_predictor(self, batch_size=32):
         """Train the amortized outcome predictor on recorded experiences."""
@@ -238,6 +248,7 @@ class WorldModel:
         torch.nn.utils.clip_grad_norm_(self._outcome_predictor.parameters(), 1.0)
         self._outcome_predictor_optimizer.step()
         self._outcome_predictor.eval()
+        self._outcome_train_steps = getattr(self, "_outcome_train_steps", 0) + 1
         return loss.item()
 
     def uncertainty(self, entity, attribute):
