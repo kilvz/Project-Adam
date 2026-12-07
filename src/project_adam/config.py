@@ -283,6 +283,7 @@ def load_config(path=None):
                 "model": api.get("model", BACKEND_CONFIG["api"]["model"]),
                 "timeout": api.get("timeout", BACKEND_CONFIG["api"]["timeout"]),
                 "headers": api.get("headers", {}) or {},
+                "body": api.get("body", {}) or {},
             })
 
         if mode == "auto":

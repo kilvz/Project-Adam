@@ -86,6 +86,7 @@ class LanguageInterface:
             "messages": messages,
             "stream": True,
         }
+        body.update(api_cfg.get("body") or {})
         if "temperature" in gen_kwargs:
             body["temperature"] = gen_kwargs["temperature"]
         if "max_new_tokens" in gen_kwargs:
