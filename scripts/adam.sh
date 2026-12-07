@@ -4,7 +4,7 @@
 #   scripts/adam.sh start|stop|restart|status|logs|chat|config|install-service
 #
 # The server runs the COGNET API on 127.0.0.1:8765. By default it uses an
-# OpenAI-compatible remote teacher (OrcaRouter) so it works while the GPU is
+# OpenAI-compatible teacher (OpenCode Go) so it works while the GPU is
 # busy; set ADAM_BACKEND=local to use a local model instead.
 #
 # No secrets are written: OPENCODE_API_KEY comes from the environment or from

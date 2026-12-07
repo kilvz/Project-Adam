@@ -260,11 +260,26 @@ class TestPhase3LearningSignals:
         self, mp, ms, mst, mat, mam, mock_model, mock_tokenizer, tmp_path
     ):
         """RPE should converge toward zero with repeated identical input."""
+        torch.manual_seed(0)
         agent = _patch_and_agent(mp, ms, mst, mat, mam, mock_model, mock_tokenizer)
         # Isolate the TD learner: with a fixed input, RPE should converge unless
         # the sampled meta-action injects consolidation/exploration mid-run.
         agent.metacognitive.act = lambda *a, **k: "proceed"
         agent.language.generate_self_talk = lambda *a, **k: ""
+        # EFE may override the action with REPLAY once its predictor is ready,
+        # which would run consolidation mid-test. Isolate the TD learner.
+        agent.action_selector._efe_select_action = lambda state, meta_action=None: (
+            meta_action or "proceed", None,
+        )
+        agent.action_selector._fast_path = lambda text: (None, None, None)
+        # State features drift as interaction_count/sfl_q change; the claim
+        # under test is TD convergence, so hold the feature vector fixed.
+        agent._build_td_features = lambda text, reward: ([0.1] * 7, 0.0, 0.0)
+        # Profile sentiment feeds the prospect reference point; freeze it.
+        agent._update_user_profile = lambda *a, **k: None
+        # The mocked embedder seeds from hash(), which varies per process.
+        # Lexical scoring keeps the reward identical across runs.
+        agent.episodic_memory.embedder = None
         for _ in range(self.N_TURNS):
             agent.chat(self.REPEATED_INPUT)
 
