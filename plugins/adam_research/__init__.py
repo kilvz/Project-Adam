@@ -115,10 +115,14 @@ class ResearchPlugin:
         except Exception:
             return
         for schema in schemas:
-            if schema.get("observed_count", 0) < 2:
-                topic = " ".join(schema.get("facts", []))[:120]
-                if topic:
-                    self.queue.add(topic, reason="low_observation")
+            if schema.get("observed_count", 0) >= 2:
+                continue
+            topic = " ".join(schema.get("facts", [])).strip()
+            # Skip internal markers and the agent's own traces.
+            if (len(topic) < 15 or topic.startswith("[")
+                    or "wm-gate" in topic or topic.lower().startswith("user said")):
+                continue
+            self.queue.add(topic[:120], reason="low_observation")
 
 
 def _load_config_into_env(cfg):

@@ -320,10 +320,10 @@ class Bot:
                 r = requests.post(f"{ADAM_URL}/research", json={"query": query},
                                   timeout=95)
                 packet = r.json().get("packet")
-                if packet and packet.get("summary"):
+                if packet and packet.get("summary") and packet.get("verified"):
                     self.send(chat_id, packet["summary"])
                 else:
-                    self.send(chat_id, "No reliable finding (need two independent sources).")
+                    self.send(chat_id, "No verified finding (needs two independent sources).")
             except Exception as exc:
                 self.send(chat_id, f"research failed: {exc}")
             return

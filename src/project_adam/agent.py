@@ -562,9 +562,11 @@ class CognitiveAgent:
             if sem_conf < 0.25:
                 packet = self.plugins.research(user_input)
                 if packet and packet.get("summary"):
+                    label = ("verified by two independent sources"
+                             if packet.get("verified")
+                             else "single-source, unverified")
                     extra_system.append(
-                        "Research finding (sources internally verified): "
-                        + packet["summary"]
+                        f"Web finding ({label}): {packet['summary']}"
                     )
                     self.episodic_memory.add(
                         f"[research] {packet['summary'][:200]}",
