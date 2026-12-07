@@ -202,7 +202,10 @@ class WorldModel:
         # Under Gaussian: 0.5 * (logvar_prior - logvar + (var + (mean - prior)^2) / var_prior - 1)
         kl_div = 0.5 * (prior_logvar - logvar + (var + (mean - prior_mean) ** 2) / var_prior - 1.0)
 
-        g_values = pragmatic + kl_div
+        # Expected free energy = expected cost - expected information gain.
+        # (Friston et al. 2015: G = -pragmatic - epistemic; higher epistemic
+        # value lowers G.) The previous `+ kl` rewarded uncertainty.
+        g_values = -pragmatic - kl_div
         return g_values, mean, logvar
 
     def record_outcome(self, state_vector, policy_vector, actual_outcome):

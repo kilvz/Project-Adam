@@ -482,13 +482,15 @@ class CognitiveAgent:
         logger.info("[feedback] previous reply %+.2f (strength %.2f) -> reward %.2f",
                     signal, strength, new)
 
-    def chat(self, user_input, token_callback=None):
+    def chat(self, user_input, token_callback=None, image=None, audio=None):
         with self._model_lock:
             if self._model_status == "loading":
                 return "My model is currently loading. Please wait a moment and try again."
             if self._model_status == "error":
                 return f"My model encountered an error: {self._model_error}. Use adam_load_model to switch to a different model."
         self.working_memory.add("user", user_input)
+        if image is not None or audio is not None:
+            self._ingest_multimodal(image=image, audio=audio)
         self.working_memory.set_goal("understand the user and respond thoughtfully")
 
         known_names = self.user_profiles.list_users()
@@ -991,6 +993,31 @@ class CognitiveAgent:
             self._save_adapter()
         logger.debug("LoRA step: %d examples, val %s -> %s",
                      steps, val_before, val_after)
+
+    def _ingest_multimodal(self, image=None, audio=None):
+        """Route raw image/audio through the encoders into working memory.
+
+        Chat stays text-first: multimodal observations are added as sensory
+        context next to the user's message, so the LM prompt can use them
+        without changing the text protocol.
+        """
+        results = {}
+        if image is not None:
+            results["vision"] = self.process_image(image)
+        if audio is not None:
+            if isinstance(audio, str):
+                results["audio"] = self.process_audio(path=audio)
+            else:
+                results["audio"] = self.process_audio(samples=audio)
+        for modality, result in results.items():
+            if not isinstance(result, dict) or result.get("error"):
+                detail = result.get("error") if isinstance(result, dict) else "unavailable"
+                self.working_memory.add("user", f"[{modality}] unavailable: {detail}")
+                continue
+            latent = result.get("latent_z") or []
+            preview = ", ".join(f"{v:+.2f}" for v in latent[:4])
+            self.working_memory.add("user", f"[{modality}] latent [{preview}]")
+        return results
 
     def process_image(self, source):
         """Ingest a raw image (path, bytes or PIL image) as a vision input."""

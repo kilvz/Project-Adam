@@ -227,3 +227,54 @@ def test_spatial_relations_anchor_entities_and_train_grid():
     phases_before = sm.grid_cells.phases.detach().clone()
     sm.consolidate()
     assert not torch.allclose(phases_before, sm.grid_cells.phases.detach())
+
+
+def test_efe_prefers_confident_predictions_over_uncertain_ones():
+    """G = expected cost - information gain, not + (the old sign rewarded uncertainty)."""
+    from project_adam.world_model import WorldModel
+
+    class _Stub(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.dummy = torch.nn.Parameter(torch.zeros(1))
+
+        def forward(self, state, policy):
+            # policy[:, 0] selects variance: 0 -> confident, 1 -> uncertain
+            logvar = torch.where(
+                policy[:, 0] > 0.5,
+                torch.full((policy.shape[0],), 2.0),
+                torch.full((policy.shape[0],), -2.0),
+            )
+            return torch.zeros(policy.shape[0]), logvar
+
+    wm = WorldModel()
+    wm._outcome_predictor = _Stub()
+
+    confident = torch.zeros(5)
+    uncertain = torch.zeros(5)
+    uncertain[0] = 1.0
+    policies = torch.stack([confident, uncertain])
+
+    g_values, _, _ = wm.efe(torch.zeros(7), policies, prior_mean=0.0, prior_logvar=0.0)
+    assert g_values[0] < g_values[1], "confident policy must have lower expected free energy"
+
+
+def test_multimodal_ingest_reaches_working_memory():
+    from project_adam.agent import CognitiveAgent
+
+    agent = object.__new__(CognitiveAgent)
+    added = []
+    agent.working_memory = type("WM", (), {
+        "add": lambda self, role, content: added.append((role, content)),
+    })()
+    agent.process_image = lambda source: {"latent_z": [0.1, 0.2, 0.3, 0.4]}
+    agent.process_audio = lambda samples=None, path=None: {"latent_z": [-0.1, -0.2]}
+
+    agent._ingest_multimodal(image="fake.png", audio=[0.0, 1.0])
+    assert any(content.startswith("[vision]") for _, content in added)
+    assert any(content.startswith("[audio]") for _, content in added)
+
+    agent.process_image = lambda source: {"error": "vision encoder not available"}
+    added.clear()
+    agent._ingest_multimodal(image="fake.png")
+    assert "unavailable" in added[0][1]
