@@ -528,13 +528,7 @@ OFFLINE PHASE (consolidation, "sleep"):
 
 9. **Spaced retrieval practice** — self-play uses increasing-interval scheduling with graded difficulty. The agent consolidates knowledge like an optimal human study plan: easy factual queries early, hard synthesis queries later (Karpicke).
 
-10. **Individual differences emerge from latent state representations** — two
-    copies of the same architecture can develop different "personalities" based
-    on how they partition experience into latent states. Implemented twice: a
-    per-user latent partition (`partition.py`) changes how schemata cluster, and
-    a style profiler plus learned persona overlay (`style.py`,
-    `agent_memory/persona_learned.md`) changes how Adam speaks; the overlay is
-    regenerated every 30 turns from aggregate register and approved replies.
+10. **Individual differences emerge from latent state representations** — two copies of the same architecture can develop different "personalities" based on how they partition experience into latent states, explaining the variability seen in human learning.
 
 11. **Catastrophic forgetting resistance** — the multi-memory system + offline consolidation + efficient coding + Hebbian plasticity + selectionist pruning means the model can learn continually without overwriting previous knowledge.
 
@@ -544,7 +538,7 @@ OFFLINE PHASE (consolidation, "sleep"):
 
 ## Implementation
 
-The full implementation lives at `src/project_adam/` — 22 components across 36 source files, 728 tests (incl. 57 architecture compliance tests, 15 behavioral conformance tests, 17 alignment-gap tests, 1 forgetting test and 3 persona-learning tests).
+The full implementation lives at `src/project_adam/` — 22 components across 35 source files, 725 tests (incl. 57 architecture compliance tests, 15 behavioral conformance tests, 17 alignment-gap tests and 1 forgetting test).
 
 ```
  1. SensoryEncoders: Stacked β-VAE (predictive coding hierarchy), precision-weighted prediction
