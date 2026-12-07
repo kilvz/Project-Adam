@@ -5,10 +5,10 @@
 [![CI](https://github.com/kilvz/Project-Adam/actions/workflows/ci.yml/badge.svg)](https://github.com/kilvz/Project-Adam/actions/workflows/ci.yml)
 ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)
-![Tests](https://img.shields.io/badge/tests-725%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-728%20passing-brightgreen)
 ![Version](https://img.shields.io/badge/version-1.9.0-blue)
 
-  > **Status: Fully implemented.** All 22 COGNET components exist in 35 source files inside `src/project_adam/`, verified against `architecture.md` by 57 architecture compliance tests and a behavioral conformance suite. 725 tests total. `architecture.md` ends with an explicit **Known deviations** list — read it before trusting any single claim.
+  > **Status: Fully implemented.** All 22 COGNET components exist in 35 source files inside `src/project_adam/`, verified against `architecture.md` by 57 architecture compliance tests and a behavioral conformance suite. 728 tests total. `architecture.md` ends with an explicit **Known deviations** list — read it before trusting any single claim.
 
 ### What's new in 1.9.0
 
@@ -22,6 +22,7 @@
 - **Individual differences** — each user gets a deterministic latent partition (per-dimension gain + assimilation threshold), so two users cluster the same experience differently.
 - **Raw senses** — `perception.py` turns images (64×32) and WAV audio (32×32 bands) into encoder features; MCP vision/audio tools accept paths.
 - **Behavioral harness** — `scripts/behavioral_eval.py` measures loss aversion, PFC gating, calibration, partition divergence and CLS mixing; `scripts/forgetting_eval.py` runs a two-task retention check (8/8 facts survive learning a second task).
+- **Persona emerges from conversation** — a `StyleProfiler` tracks register per user, injects a voice note into the prompt, and every 30 turns rewrites a learned persona overlay (`agent_memory/persona_learned.md`) from aggregate style plus approved replies. No instruction tuning required.
 - **EFE corrected and wired** — expected free energy now subtracts information gain (`-pragmatic - KL`, Friston et al. 2015); the outcome predictor trains online/offline behind a held-out NLL gate.
 - **STDP actually runs** — wired into DiffMemory training with an asymmetric temporal window (was defined but never called, and had a weight-orientation bug).
 - **Sensory API** — `POST /chat` accepts base64 `image_base64` / `audio_base64`; `chat(..., image=, audio=)` routes them into working memory.
@@ -277,6 +278,7 @@ PYTHONPATH=src python3 -m pytest tests/test_architecture.py -v
 | `docs/api.md` | REST API endpoints + usage examples |
 | `docs/training.md` | LoRA adaptation, RPE, online distillation |
 | `docs/references.md` | Every citation verified; which paper actually contains α=0.88, λ=2.25, γ, EFE, FOK/TOT |
+| `docs/persona.md` | How the persona is seeded and how it evolves from interaction |
 | `docs/ALIGNMENT_REPORT.md` | Spec↔code↔docs↔literature audit: what is aligned, what is measured, what is not |
 | `docs/WIRING_AUDIT.md` | Component→consumer wiring, dead links found and fixed, journal fidelity of each link |
 | `docs/memory.md` | All 6 memory systems in detail |

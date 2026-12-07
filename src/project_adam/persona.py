@@ -15,6 +15,7 @@ class Persona:
         self.opening_phrases = []
         self.closing_phrases = []
         self.language_patterns = ""
+        self.learned = ""
         self.inquiry_spiral = ""
         self.philosophy = ""
         self.voice_traits = ""
@@ -147,6 +148,19 @@ class Persona:
     def _est_tokens(self, text):
         return int(len(text) / self._TOKEN_EST_RATIO + 1)
 
+    def load_learned(self, path):
+        """Load the persona overlay learned from conversations."""
+        try:
+            text = Path(path).read_text(encoding="utf-8").strip()
+        except OSError:
+            self.learned = ""
+            return ""
+        # Drop the generated header, keep the traits.
+        lines = [ln for ln in text.splitlines() if not ln.startswith("#")
+                 and not ln.startswith("_updated")]
+        self.learned = "\n".join(lines).strip()[:800]
+        return self.learned
+
     def build_system_prompt(self, user_profile=None, known_facts=None, max_tokens=None):
         token_budget = max_tokens if max_tokens is not None else self._MAX_PROMPT_CHARS // int(self._TOKEN_EST_RATIO)
         used = 0
@@ -173,6 +187,9 @@ class Persona:
 
         if self.essence and _add(f"Your identity: {self.essence[:200]}"):
             pass  # essence included
+
+        if self.learned and _add(f"Voice learned from conversations:\n{self.learned[:500]}"):
+            pass
 
         # ── TIER 2: Behavioral rules (top 5, weighted) ──────────────────
         if self.behavior_rules:
@@ -255,6 +272,9 @@ class Persona:
             lines.append(f"You have spoken {count} times before.")
         if top_topics:
             lines.append("They are interested in: " + ", ".join(top_topics))
+        voice = user_profile.get("voice_note", "")
+        if voice:
+            lines.append(voice)
         return "\n".join(lines)
 
     def select_weighted_rules(self, k=3, rule_weights=None):

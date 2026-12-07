@@ -48,6 +48,7 @@ from .search import WebSearch
 from .consolidator import OfflineConsolidator
 from .selector import ActionSelector
 from .rl_core import TDCore as _TDCore, detect_feedback
+from .style import StyleProfiler
 from .world_model import WorldModel
 from .somatic import SomaticMarker
 from .efficacy import SelfEfficacyTracker
@@ -146,6 +147,9 @@ class CognitiveAgent:
         self.procedural_memory = ProceduralMemory()
         self.spatial_memory = SpatialMemory()
         self.persona = Persona()
+        self.persona.load_learned(get_memory_dir() / "persona_learned.md")
+        self.style_global = StyleProfiler.load(get_memory_dir() / "style_global.json")
+        self._style_save_counter = 0
         from .persona_manager import _get_persona_tier
         _tier = _get_persona_tier(self)
         self.persona._max_rules = _tier["max_rules"]
@@ -365,6 +369,69 @@ class CognitiveAgent:
                 sem_confidence = float(results[0][2])
         return [sentiment, engagement, interaction_norm, topic_count, sfl_q, enc_sparsity, sem_confidence], enc_complexity, text_complexity
 
+    def _observe_style(self, text):
+        """Track how this person writes and, periodically, evolve the persona."""
+        self.style_global.observe(text)
+        if self.current_profile is not None:
+            profiler = StyleProfiler.from_dict(self.current_profile.get("style"))
+            profiler.observe(text)
+            self.current_profile["style"] = profiler.to_dict()
+            self.current_profile["voice_note"] = profiler.describe()
+        self._style_save_counter += 1
+        if self._style_save_counter % 5 == 0:
+            try:
+                self.style_global.save(get_memory_dir() / "style_global.json")
+            except OSError:
+                logger.debug("style save failed", exc_info=True)
+        if self.style_global.n and self.style_global.n % 30 == 0:
+            try:
+                self._evolve_persona()
+            except Exception:
+                logger.debug("persona evolution failed", exc_info=True)
+
+    def _evolve_persona(self):
+        """Fold aggregate interaction style (and approved replies) into the overlay."""
+        note = ""
+        examples = [
+            e for e in self.episodic_memory.episodes[-40:]
+            if e.get("action") and e.get("reward", 0.0) >= 0.4
+        ]
+        if self.backend == "api" and examples and self.persona is not None:
+            sample = "\n".join(
+                f"User: {e.get('text', '')[:160]}\nAdam: {e.get('action', '')[:160]}"
+                for e in examples[-5:]
+            )
+            prompt = (
+                "Here is how people have been talking to you and what they approved.\n"
+                f"{sample}\n\n"
+                "Write 3-5 short bullet points describing the voice you should keep "
+                "developing (tone, rhythm, what to avoid). No preamble."
+            )
+            try:
+                note = (self.teacher_generate(prompt, temperature=0.4, max_tokens=160) or "").strip()
+            except Exception:
+                note = ""
+        if len(note) < 20:
+            note = self.style_global.describe_long()
+        if not note:
+            return
+        path = get_memory_dir() / "persona_learned.md"
+        if path.exists():
+            try:
+                (get_memory_dir() / "persona_learned.md.bak").write_text(
+                    path.read_text(encoding="utf-8"), encoding="utf-8",
+                )
+            except OSError:
+                pass
+        stamp = time.strftime("%Y-%m-%d %H:%M")
+        path.write_text(
+            f"# Learned persona\n_updated {stamp} after {self.style_global.n} turns_\n\n"
+            f"{note[:800]}\n",
+            encoding="utf-8",
+        )
+        self.persona.load_learned(path)
+        logger.info("[persona] overlay updated after %d turns", self.style_global.n)
+
     def _learn_from_turn(self, user_input, reply, prior, td_features,
                          enc_complexity, text_complexity):
         """Close the credit-assignment loop once the reply exists.
@@ -522,6 +589,7 @@ class CognitiveAgent:
         current_username = self._current_user
         # Each user gets a stable latent partition (property 10).
         self.semantic_memory.set_identity(current_username)
+        self._observe_style(user_input)
 
         # Delayed outcome: explicit feedback in THIS message evaluates the
         # PREVIOUS reply, so credit it to the previous episode before acting.
