@@ -21,7 +21,7 @@ async with stdio_client(StdioClientParameters(
     command="python3",
     args=["-m", "project_adam", "--mcp"],
 )) as (read, write):
-    # 15 tools available
+    # 17 tools available
     pass
 ```
 

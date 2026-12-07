@@ -36,3 +36,20 @@ All 22 COGNET components. The model replaces only the generator:
   bf16).
 * `agent.load_model()` runtime switching still targets HF checkpoints; restart
   Adam to change the zero model.
+
+## Online adaptation on the zero backend
+
+`zerollm/lora.py` wraps `q_proj`/`v_proj` with `LoRALinear`, whose parameters are
+created in the *base weight's* dtype and device. That matters when the model is
+loaded in bf16 on CPU: before this fix the adapter was float32 and every forward
+pass died with a dtype mismatch.
+
+Adam's adaptation step (`_lora_train_step`) works unchanged:
+
+- 512-token window, prompt tokens masked with `-100`
+- persistent `AdamW` across turns, replay buffer + recent examples
+- L2 anchor on `lora_B` (starts at zero, so the base model is untouched)
+- eval gate: an adapter that worsens held-out loss is rolled back
+
+A real-model check lives in `adam-zero/tests/test_lora_real_model.py`; it skips
+unless `models/bible-zero` (or `$ZERO_MODEL_DIR`) exists.

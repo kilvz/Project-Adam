@@ -1,5 +1,12 @@
 # Project Adam — Comprehensive Audit Report
 
+> **Status: historical.** This audit is from 2026-06-13 and its counts are stale
+> (20 components, 25 files, 366 tests; some cited code has since moved or been
+> rewritten). For the current state use `architecture.md` (including its
+> "Known deviations" section), `docs/references.md`, and
+> `tests/test_behavioral_conformance.py`. Current suite: 714 tests, 32 files,
+> 17 MCP tools.
+
 **Date:** 2026-06-13  
 **Tests:** 366/366 passing (82s excl. semantic), lint: 0 errors  
 **Source:** 25 files, 20 components  

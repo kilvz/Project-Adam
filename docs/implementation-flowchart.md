@@ -8,7 +8,7 @@ flowchart TB
         IN["USER INPUT / ENV<br/>text, spatial cues, social signals"]
         CLI["ui/cli.py<br/>CLI chat loop"]
         API["api.py<br/>REST API (port 8765)"]
-        MCP["mcp_server.py<br/>13 FastMCP tools"]
+        MCP["mcp_server.py<br/>17 FastMCP tools"]
         WEBUI["ui/webui.py<br/>Gradio UI"]
         VOICE["ui/voice.py<br/>Voice mode"]
     end

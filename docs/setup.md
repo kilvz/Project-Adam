@@ -30,7 +30,7 @@ Project-Adam/
 ├── src/project_adam/
 │   ├── __init__.py              # Public API, calls load_config()
 │   ├── __main__.py              # Entry point (CLI arg parsing)
-│   ├── agent.py                 # CognitiveAgent orchestrator (20 components)
+│   ├── agent.py                 # CognitiveAgent orchestrator (22 components)
 │   ├── api.py                   # FastAPI server + OpenAI-compatible endpoint
 │   ├── config.py                # Constants, load_config(), all config blocks
 │   ├── language.py              # LanguageInterface (dual-backend: local/API)
@@ -45,7 +45,7 @@ Project-Adam/
 │   ├── persona.py               # Persona system (28KB max)
 │   ├── profiles.py              # UserProfileManager
 │   ├── self_play.py             # SelfPlayLearner (autonomous training)
-│   ├── mcp_server.py            # MCP server (13 tools for external AI)
+│   ├── mcp_server.py            # MCP server (17 tools for external AI)
 │   ├── persona_manager.py       # PersonaManager (list/switch/generate)
 │   ├── memory/
 │   │   ├── store.py             # SQLiteStore (WAL, thread-safe)
