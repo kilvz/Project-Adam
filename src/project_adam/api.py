@@ -4,6 +4,7 @@ import logging
 import asyncio
 import queue
 import uuid
+import threading
 from typing import List
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -27,6 +28,14 @@ app.add_middleware(
 )
 
 MODEL_ID = "adam-cognet"
+
+# The agent keeps per-user state on one object, so requests must not interleave.
+_CHAT_LOCK = threading.Lock()
+
+
+def _locked_chat(agent, *args, **kwargs):
+    with _CHAT_LOCK:
+        return agent.chat(*args, **kwargs)
 
 # ── Mount MCP SSE transport for persistent MCP access ───────────────
 from .mcp_server import mcp as _mcp_server  # noqa: E402
@@ -115,7 +124,7 @@ def chat(req: ChatRequest):
             senses["audio"] = base64.b64decode(req.audio_base64)
         if req.user_id:
             senses["user_id"] = req.user_id
-        reply = agent.chat(req.message, **senses)
+        reply = _locked_chat(agent, req.message, **senses)
         user = agent._current_user if hasattr(agent, "_current_user") else None
         return ChatResponse(reply=reply, user_id=user or req.user_id)
     except Exception as e:
@@ -136,7 +145,7 @@ def chat_stream(req: ChatRequest):
 
     def generate():
         try:
-            agent.chat(req.message, token_callback=token_callback)
+            _locked_chat(agent, req.message, token_callback=token_callback)
             q.put(None)
         except Exception as e:
             q.put(e)
@@ -209,7 +218,7 @@ def chat_completions(req: ChatCompletionRequest):
     if req.stream:
         return _chat_completions_stream(agent, user_text, req)
 
-    reply = agent.chat(user_text)
+    reply = _locked_chat(agent, user_text)
     return ChatCompletionResponse(
         id=f"chatcmpl-{uuid.uuid4().hex[:12]}",
         created=int(time.time()),
@@ -230,7 +239,7 @@ def _chat_completions_stream(agent, user_text, req):
 
     def generate():
         try:
-            agent.chat(user_text, token_callback=token_callback)
+            _locked_chat(agent, user_text, token_callback=token_callback)
             q.put(None)
         except Exception as e:
             q.put(e)
