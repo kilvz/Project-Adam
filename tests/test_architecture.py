@@ -87,7 +87,8 @@ class TestEfficientCoding:
 class TestUnifiedRL:
     def test_rpe_broadcast(self):
         from project_adam.agent import CognitiveAgent
-        src = inspect.getsource(CognitiveAgent.chat)
+        src = (inspect.getsource(CognitiveAgent.chat)
+               + inspect.getsource(CognitiveAgent._learn_from_turn))
         assert 'rpe' in src
         targets = ['sfl_module', 'sensory_encoder', 'procedural_memory', 'td_core']
         found = [t for t in targets if t in src]

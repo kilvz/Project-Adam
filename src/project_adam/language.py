@@ -282,6 +282,9 @@ class LanguageInterface:
                     if isinstance(entry, dict):
                         role = entry.get("role", "")
                         content = str(entry.get("content", ""))
+                        # Self-talk never reaches the LM's prompt (§7a).
+                        if content.startswith("[self-talk]"):
+                            continue
                         dedup_key = f"{role}:{content[:50]}"
                         if dedup_key in seen_content:
                             continue

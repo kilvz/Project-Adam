@@ -142,6 +142,31 @@ SOMATIC_CONFIG = {
     "lr": 1e-3,
 }
 
+# Online adaptation (per-user LoRA). The eval gate refuses adapters that make
+# held-out loss worse, and the replay buffer prevents self-imitation collapse.
+LORA_CONFIG = {
+    "enabled": True,
+    "every_n_interactions": 10,
+    "rank": 8,
+    "alpha": 16,
+    "lr": 5e-5,
+    "max_length": 512,
+    "batch_size": 4,
+    "replay_size": 256,
+    "min_examples": 8,
+    "val_size": 16,
+    "anchor_weight": 1e-3,
+    "improvement_threshold": 0.0,
+}
+
+# How the per-turn reward is assembled from the reply's outcome and the
+# engagement prior read from the prompt.
+OUTCOME_CONFIG = {
+    "outcome_weight": 0.7,
+    "prior_weight": 0.3,
+    "feedback_weight": 0.75,
+}
+
 SELF_PLAY_CONFIG = {
     "enabled": False,
     "interval_seconds": 120,
@@ -265,6 +290,18 @@ def load_config(path=None):
             mode = "local" if HARDWARE_TIER == "low" else "api"
 
         BACKEND_CONFIG["mode"] = mode
+
+    lora = cfg.get("lora", {})
+    if isinstance(lora, dict) and lora:
+        for key, val in lora.items():
+            if key in LORA_CONFIG:
+                LORA_CONFIG[key] = val
+
+    outcome = cfg.get("outcome", {})
+    if isinstance(outcome, dict) and outcome:
+        for key, val in outcome.items():
+            if key in OUTCOME_CONFIG:
+                OUTCOME_CONFIG[key] = val
 
     sp = cfg.get("self_play", {})
     if isinstance(sp, dict) and sp:

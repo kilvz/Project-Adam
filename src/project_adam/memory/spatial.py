@@ -2,6 +2,9 @@ import math
 import re
 import threading
 
+import torch
+import torch.nn as nn
+
 
 _SPATIAL_RELS = {"above", "below", "inside", "outside", "near", "far",
                  "left", "right", "behind", "front", "between", "under",
@@ -27,56 +30,96 @@ _CONTRADICTORY_PAIRS = {
 }
 
 
-class GridCellLayer:
+class GridCellLayer(nn.Module):
     """Metric grid cells with hexagonal tiling at multiple spatial scales.
 
     Each module produces a hexagonal interference pattern using 3 direction
-    vectors at 60° intervals.  Multiple modules at different scales provide
-    a unique population code for any position in the environment.
+    vectors at 60 degrees. Multiple modules at different scales give a unique
+    population code for any position.
 
-    Reference: Moser et al. (2008) — entorhinal grid cells.
+    The analytic pattern is used as an *initialisation*; scales, phases and the
+    position readout are learnable, and `train_step` fits the readout to visited
+    positions (auto-supervised during consolidation). This is what makes the
+    layer a learned embedding rather than a fixed hand-coded basis
+    (architecture.md §3d, Rev B).
+
+    Reference: Moser et al. (2008) - entorhinal grid cells.
     """
 
-    def __init__(self, n_modules=8, cells_per_module=12, min_scale=0.3, max_scale=3.0):
-        self.n_modules = n_modules
-        self.cells_per_module = cells_per_module
-        scales = [min_scale * (max_scale / min_scale) ** (i / (n_modules - 1)) for i in range(n_modules)]
-        self.scales = scales
-        phases_per_module = []
+    def __init__(self, n_modules=8, cells_per_module=12, min_scale=0.3,
+                 max_scale=3.0, lr=5e-3):
+        super().__init__()
+        self.n_modules = int(n_modules)
+        self.cells_per_module = int(cells_per_module)
+        scales = torch.tensor(
+            [min_scale * (max_scale / min_scale) ** (i / max(n_modules - 1, 1))
+             for i in range(n_modules)],
+            dtype=torch.float32,
+        )
+        self.log_scales = nn.Parameter(torch.log(scales))
+
+        phases = torch.zeros(n_modules, cells_per_module, 2)
         for m in range(n_modules):
-            phases = []
             for c in range(cells_per_module):
-                phases.append((
-                    (c / cells_per_module) * scales[m],
-                    (c / cells_per_module + 0.33) * scales[m],
-                ))
-            phases_per_module.append(phases)
-        self._phases = phases_per_module
-        # 3 hexagon direction vectors at 60°
+                phases[m, c, 0] = (c / cells_per_module) * scales[m]
+                phases[m, c, 1] = (c / cells_per_module + 0.33) * scales[m]
+        self.phases = nn.Parameter(phases)
+
         sqrt3 = math.sqrt(3)
-        self._directions = [(1.0, 0.0), (-0.5, sqrt3 / 2), (-0.5, -sqrt3 / 2)]
+        self.register_buffer(
+            "directions",
+            torch.tensor([[1.0, 0.0], [-0.5, sqrt3 / 2], [-0.5, -sqrt3 / 2]]),
+        )
+        self.readout = nn.Linear(n_modules * cells_per_module, 2)
+        self.optimizer = torch.optim.Adam(self.parameters(), lr=lr)
 
-    def encode(self, x, y):
-        """Encode position (x, y) as grid cell firing rates.
+    @property
+    def scales(self):
+        return torch.exp(self.log_scales).detach().tolist()
 
-        Returns:
-            list of float — firing rates for all grid cells, length n_modules × cells_per_module.
-        """
-        rates = []
-        for m in range(self.n_modules):
-            scale = self.scales[m]
-            for c in range(self.cells_per_module):
-                phase_x, phase_y = self._phases[m][c]
-                val = 0.0
-                for dx, dy in self._directions:
-                    val += math.cos(2 * math.pi * (dx * (x + phase_x) + dy * (y + phase_y)) / scale)
-                rate = (val / 3 + 1) / 2  # normalise to [0, 1]
-                rates.append(max(0.0, min(1.0, rate)))
-        return rates
+    @property
+    def _directions(self):
+        """Backwards-compatible view of the hex direction vectors."""
+        return self.directions.tolist()
 
     @property
     def n_cells(self):
         return self.n_modules * self.cells_per_module
+
+    def encode_tensor(self, xy):
+        """Encode one or more positions as (batch, n_cells) firing rates."""
+        xy = torch.as_tensor(xy, dtype=torch.float32)
+        if xy.ndim == 1:
+            xy = xy.unsqueeze(0)
+        scale = torch.exp(self.log_scales).clamp(0.05, 10.0)
+        xy_dir = xy @ self.directions.T                       # (N, 3)
+        ph_dir = torch.einsum("mcd,ed->mce", self.phases, self.directions)  # (M,C,3)
+        proj = xy_dir[:, None, None, :] + ph_dir[None]        # (N, M, C, 3)
+        rate = torch.cos(2 * math.pi * proj / scale[None, :, None, None]).mean(-1)
+        rate = ((rate + 1) / 2).clamp(0.0, 1.0)
+        return rate.reshape(xy.shape[0], -1)
+
+    def forward(self, xy):
+        return self.readout(self.encode_tensor(xy))
+
+    def encode(self, x, y):
+        """Encode position (x, y) as grid cell firing rates (list of floats)."""
+        with torch.no_grad():
+            return self.encode_tensor([(x, y)]).squeeze(0).tolist()
+
+    def train_step(self, positions):
+        """Fit the position readout to visited positions. Returns the loss."""
+        xy = torch.as_tensor(positions, dtype=torch.float32)
+        if xy.ndim == 1:
+            xy = xy.unsqueeze(0)
+        if xy.shape[0] < 2:
+            return 0.0
+        pred = self.readout(self.encode_tensor(xy))
+        loss = torch.nn.functional.mse_loss(pred, xy)
+        self.optimizer.zero_grad()
+        loss.backward()
+        self.optimizer.step()
+        return float(loss.item())
 
 
 class PlaceCellField:
@@ -323,6 +366,12 @@ class SpatialMemory:
             visited.add(key)
             # Refresh place cell activity at this location
             self.place_cells.encode(x, y)
+        # Learn the grid metric from the replayed trajectory (Rev B): fit the
+        # position readout so scales/phases become data-dependent.
+        if hasattr(self.grid_cells, "train_step"):
+            positions = [(x, y) for x, y, _ in sampled]
+            for _ in range(3):
+                self.grid_cells.train_step(positions)
         # For frequently visited regions, bind landmark-free place cell centres
         # closer to those positions by nudging nearest centre
         for x, y in visited:

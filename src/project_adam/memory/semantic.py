@@ -3,6 +3,7 @@ import threading
 import numpy as np
 from collections import defaultdict
 from ..config import get_memory_dir
+from ..partition import partition_gain, threshold_shift
 from .store import SQLiteStore
 
 
@@ -37,6 +38,9 @@ class SemanticMemory:
         self._next_id = 0
         self._lock = threading.Lock()
         self.embedder = None
+        self._identity_name = None
+        self._identity_gain_cache = None
+        self.assimilation_threshold = _SCHEMA_ASSIMILATION_THRESHOLD
         self._init_embedder()
         self._store = SQLiteStore(
             "semantic_memory",
@@ -74,9 +78,36 @@ class SemanticMemory:
             return None
         return self.embedder.encode(text, convert_to_numpy=True)
 
+    def set_identity(self, name):
+        """Adopt a user's latent partition (Key Novel Property 10).
+
+        A per-dimension gain plus a threshold shift makes the same experience
+        cluster differently for different users, deterministically.
+        """
+        self._identity_name = str(name) if name else None
+        self._identity_gain_cache = None
+        self.assimilation_threshold = _SCHEMA_ASSIMILATION_THRESHOLD + (
+            threshold_shift(self._identity_name) if self._identity_name else 0.0
+        )
+
+    def _identity_gain(self, dim):
+        if not self._identity_name:
+            return None
+        if self._identity_gain_cache is None or self._identity_gain_cache.shape[0] != dim:
+            self._identity_gain_cache = partition_gain(self._identity_name, dim)
+        return self._identity_gain_cache
+
     def _cosine(self, a, b):
-        if a is None or b is None or a.shape[-1] != b.shape[-1]:
+        if a is None or b is None:
             return 0.0
+        a = np.asarray(a)
+        b = np.asarray(b)
+        if a.ndim == 0 or b.ndim == 0 or a.shape[-1] != b.shape[-1]:
+            return 0.0
+        gain = self._identity_gain(a.shape[-1])
+        if gain is not None:
+            a = a * gain
+            b = b * gain
         return float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-8))
 
     def _find_best_schema(self, emb):
@@ -171,7 +202,7 @@ class SemanticMemory:
         emb = self._encode(fact)
         with self._lock:
             best_id, best_sim = self._find_best_schema(emb)
-            if best_id and best_sim >= _SCHEMA_ASSIMILATION_THRESHOLD:
+            if best_id and best_sim >= self.assimilation_threshold:
                 pred_err = 1.0 - best_sim
                 sid = self._assimilate(best_id, fact, emb, best_id=best_id, prediction_error=pred_err)
                 self._check_split(sid)

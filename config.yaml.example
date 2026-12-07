@@ -50,3 +50,22 @@ self_play:
     - procedural
     - creative
   reward: 0.85                     # default reward for teacher pairs
+
+# Online per-user LoRA adaptation. The eval gate refuses adapters that make
+# held-out loss worse, so tuning these cannot silently degrade the model.
+lora:
+  enabled: true
+  every_n_interactions: 10   # one adaptation step every N turns
+  lr: 5.0e-5
+  max_length: 512            # token window for training examples
+  batch_size: 4
+  replay_size: 256           # bounded replay buffer
+  val_size: 16               # held-out examples used by the eval gate
+  anchor_weight: 1.0e-3      # L2 pull on lora_B (anti-drift)
+  improvement_threshold: 0.0 # gate tolerance; 0 = reject any regression
+
+# How each turn's reward is assembled once the reply exists.
+outcome:
+  outcome_weight: 0.7        # reply-scored component
+  prior_weight: 0.3          # engagement prior read from the prompt
+  feedback_weight: 0.75      # weight of explicit feedback on the previous reply

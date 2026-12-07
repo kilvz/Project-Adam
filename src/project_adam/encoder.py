@@ -1,6 +1,5 @@
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 
 _SPARSITY_KEEP_FRAC = 0.1
@@ -24,6 +23,15 @@ class _EncoderBase(nn.Module):
             nn.ReLU(),
             nn.Linear(hidden_dim, input_dim, dtype=dtype),
         )
+        # Heteroscedastic head: per-input-dimension log variance. Prediction
+        # errors are weighted by precision = exp(-logvar), so a confidently
+        # predicted dimension contributes less error than an uncertain one
+        # (architecture.md §1: "prediction errors are weighted by precision").
+        self.decoder_logvar = nn.Sequential(
+            nn.Linear(latent_dim, hidden_dim, dtype=dtype),
+            nn.ReLU(),
+            nn.Linear(hidden_dim, input_dim, dtype=dtype),
+        )
         self.prior_mu = nn.Parameter(torch.zeros(1, latent_dim, dtype=dtype))
         self.prior_logvar = nn.Parameter(torch.zeros(1, latent_dim, dtype=dtype))
         self.optimizer = torch.optim.Adam(self.parameters(), lr=1e-4)
@@ -43,34 +51,55 @@ class _EncoderBase(nn.Module):
         mask = (torch.abs(z) >= threshold).to(dtype=z.dtype)
         return z * mask
 
-    def forward(self, x):
+    def _encode(self, x):
         mu_logvar = self.encoder(x)
         mu, logvar = mu_logvar.chunk(2, dim=-1)
         std = torch.exp(0.5 * logvar)
         eps = torch.randn_like(std)
         z = mu + eps * std
-        z = self._topk_sparse(z)
-        x_recon = self.decoder(z)
-        recon_loss = F.mse_loss(x_recon, x.detach())
+        return self._topk_sparse(z), mu, logvar
+
+    def _recon_loss(self, x, z):
+        """Per-dimension precision-weighted reconstruction error.
+
+        Returns (nll, mean_prediction, precision). The precision vector is the
+        inverse variance of each input dimension, so the loss is the Gaussian
+        negative log-likelihood rather than a scalar-weighted MSE.
+        """
+        mu = self.decoder(z)
+        logvar = self.decoder_logvar(z).clamp(-8.0, 8.0)
+        precision = torch.exp(-logvar)
+        nll = 0.5 * (precision * (x.detach() - mu).pow(2) + logvar)
+        return nll.sum(dim=-1).mean(), mu, precision
+
+    def forward(self, x):
+        z, mu, logvar = self._encode(x)
+        recon_loss, _, _ = self._recon_loss(x, z)
         kl_loss = self._kl_with_learned_prior(mu, logvar)
         sparsity_loss = self.sparsity_weight * torch.abs(z).mean()
         return z, recon_loss + self.beta * kl_loss + sparsity_loss
 
+    def estimate_mutual_information(self, x):
+        """Variational upper bound on I(X;Z): E[KL(q(z|x) || p(z))]."""
+        _, mu, logvar = self._encode(x)
+        return self._kl_with_learned_prior(mu, logvar)
+
     def compute_loss(self, x, rpe=0.0):
-        """Compute efficient coding objective (architecture.md §4b).
+        """Efficient-coding objective (architecture.md §4b).
 
-        L_total = L_task + λ · Complexity(z)
+            L_total = L_recon + β·I(X;Z) + λ·|z| + L_task
 
-        Where:
-          Complexity(z) ≈ recon_loss + β·KL(q||p)  (MI upper bound)
-          L_task = -E[reward]  (task performance, approximated via RPE)
-          λ = sparsity_weight  (implicit in VAE loss)
+        I(X;Z) is not approximated by the whole VAE loss any more: it is the
+        KL term, which is a variational upper bound on the mutual information
+        between input and latent. L_task = -E[reward], approximated by RPE.
         """
-        z, vae_loss_val = self.forward(x)
-        complexity = vae_loss_val  # recon_loss + β·KL + sparsity — bounds I(X;Z)
+        z, mu, logvar = self._encode(x)
+        recon_loss, _, _ = self._recon_loss(x, z)
+        complexity = self._kl_with_learned_prior(mu, logvar)
+        sparsity_loss = self.sparsity_weight * torch.abs(z).mean()
         task_weight = 1.0 if self.hardware_tier in ("mid", "high") else 0.1
         task_loss = -rpe * task_weight  # negative RPE → maximize expected reward
-        return complexity + task_loss, z
+        return recon_loss + self.beta * complexity + sparsity_loss + task_loss, z
 
     def train_step(self, x, rpe=0.0):
         loss, z = self.compute_loss(x, rpe)
@@ -219,10 +248,10 @@ class SensoryEncoder(_EncoderBase):
         kl1 = 0.5 * (q_var / p_var + (mu1 - topdown_mu).pow(2) / p_var - 1 + topdown_logvar - logvar1)
         kl1 = kl1.sum(dim=-1).mean()
 
-        # Precision-weighted reconstruction: confident top-down → tighter constraint
-        avg_precision = precision2.mean()
-        x_recon = self.decoder(z1)
-        recon_loss = F.mse_loss(x_recon, x.detach()) * avg_precision
+        # Precision-weighted reconstruction error at the sensory level (the
+        # decoder's own variance head). The top-down precision2 already weights
+        # the Level-1 prediction error inside kl1, per dimension.
+        recon_loss, _, _ = self._recon_loss(x, z1)
 
         sparsity_loss = self.sparsity_weight * torch.abs(z1).mean()
         total = recon_loss + self.beta * (kl1 + kl2) + sparsity_loss

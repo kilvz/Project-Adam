@@ -66,7 +66,10 @@ class TestChatFlowWiring:
 
     def test_chat_broadcasts_rpe(self):
         from project_adam.agent import CognitiveAgent
-        src = __import__('inspect').getsource(CognitiveAgent.chat)
+        # RPE broadcast lives in _learn_from_turn (called by chat once the reply,
+        # and therefore the outcome, exists). Check both methods together.
+        src = (__import__('inspect').getsource(CognitiveAgent.chat)
+               + __import__('inspect').getsource(CognitiveAgent._learn_from_turn))
         targets = ['sfl_module', 'sensory_encoder', 'procedural_memory', 'td_core']
         found = [t for t in targets if t in src]
         assert len(found) >= 3, f"Only found {len(found)}/4 RPE targets: {found}"
