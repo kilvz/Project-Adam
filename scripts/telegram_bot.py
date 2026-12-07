@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 import requests
@@ -39,6 +40,9 @@ DEFAULT_ENV = Path(
 )
 VOICE_STATE = DEFAULT_ENV.parent / "telegram_voice.json"
 TTS_VOICE = os.environ.get("ADAM_TTS_VOICE", "en-US-AriaNeural")
+VISION_MODEL = os.environ.get("ADAM_VISION_MODEL", "qwen3.7-plus")
+WHISPER_MODEL = os.environ.get("ADAM_WHISPER_MODEL", "base")
+VISION_BASE = os.environ.get("ADAM_VISION_BASE", "https://opencode.ai/inference/go/openai/v1")
 MAX_MESSAGE = 4000
 MAX_TTS_CHARS = 600
 POLL_TIMEOUT = 50
@@ -78,6 +82,24 @@ def save_voice_state(state: dict):
         pass
 
 
+def opencode_key() -> str:
+    key = os.environ.get("OPENCODE_API_KEY", "").strip()
+    if key:
+        return key
+    db = Path.home() / ".local/share/opencode/opencode.db"
+    if db.exists():
+        import sqlite3
+        try:
+            row = sqlite3.connect(str(db)).execute(
+                "select value from credential where integration_id='opencode' and active=1 limit 1"
+            ).fetchone()
+            if row:
+                return json.loads(row[0]).get("access", "")
+        except Exception:
+            return ""
+    return ""
+
+
 class Bot:
     def __init__(self, token: str):
         self.token = token
@@ -90,6 +112,9 @@ class Bot:
         self.id = me["result"]["id"]
         self.voice_users = load_voice_state()
         self.tts_ok = self._check_tts()
+        self._whisper = None
+        self._opencode_key = opencode_key()
+        self._session = uuid.uuid4().hex
 
     @staticmethod
     def _check_tts() -> bool:
@@ -177,6 +202,67 @@ class Bot:
         except Exception:
             return None
 
+    # ── Understanding ───────────────────────────────────────────────
+    def caption_image(self, image: bytes) -> str | None:
+        """Describe an image with a vision model; None if unavailable."""
+        if not self._opencode_key or not VISION_MODEL:
+            return None
+        mime = "image/png" if image[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+        payload = {
+            "model": VISION_MODEL,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Describe this image in 2 short sentences for a conversational agent. Mention visible text verbatim."},
+                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(image).decode()}"}},
+                ],
+            }],
+            "max_tokens": 120,
+        }
+        try:
+            r = self.session.post(
+                f"{VISION_BASE}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {self._opencode_key}",
+                    "User-Agent": "adam-telegram/1.9",
+                    "x-opencode-session": self._session,
+                },
+                json=payload, timeout=90,
+            )
+            r.raise_for_status()
+            return (r.json()["choices"][0]["message"].get("content") or "").strip() or None
+        except Exception as exc:
+            print(f"caption failed: {exc}", flush=True)
+            return None
+
+    def transcribe(self, wav: bytes) -> str | None:
+        """Speech to text with a local faster-whisper model."""
+        try:
+            from faster_whisper import WhisperModel
+        except ImportError:
+            return None
+        if self._whisper is None:
+            try:
+                self._whisper = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
+            except Exception as exc:
+                print(f"whisper load failed: {exc}", flush=True)
+                return None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as fh:
+                fh.write(wav)
+                path = fh.name
+            segments, _ = self._whisper.transcribe(path, beam_size=1, vad_filter=True)
+            text = " ".join(seg.text.strip() for seg in segments).strip()
+            return text or None
+        except Exception as exc:
+            print(f"transcribe failed: {exc}", flush=True)
+            return None
+        finally:
+            try:
+                os.unlink(path)
+            except Exception:
+                pass
+
     # ── Adam ────────────────────────────────────────────────────────
     def ask_adam(self, text: str, user_id: str, image: bytes | None = None,
                  audio: bytes | None = None) -> str:
@@ -236,12 +322,13 @@ class Bot:
 
         image = audio = None
         voice_input = False
+        media_note = ""
         if message.get("photo"):
             image = self.download(message["photo"][-1]["file_id"])
-            text = text or "What is in this image?"
+            media_note = self.caption_image(image) or "I sent a photo."
         elif message.get("document", {}).get("mime_type", "").startswith("image/"):
             image = self.download(message["document"]["file_id"])
-            text = text or "What is in this image?"
+            media_note = self.caption_image(image) or "I sent an image."
         elif message.get("voice") or message.get("audio"):
             media = message.get("voice") or message.get("audio")
             raw = self.download(media["file_id"])
@@ -250,7 +337,9 @@ class Bot:
                 self.send(chat_id, "Voice needs ffmpeg on the server; send text for now.")
                 return
             voice_input = True
-            text = text or "I sent a voice message."
+            media_note = self.transcribe(audio) or "I sent a voice message."
+        if media_note:
+            text = f"{media_note}\n{text}".strip() if text else media_note
 
         if not text:
             return

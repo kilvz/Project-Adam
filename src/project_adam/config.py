@@ -282,6 +282,7 @@ def load_config(path=None):
                 "key": key_raw or BACKEND_CONFIG["api"]["key"],
                 "model": api.get("model", BACKEND_CONFIG["api"]["model"]),
                 "timeout": api.get("timeout", BACKEND_CONFIG["api"]["timeout"]),
+                "headers": api.get("headers", {}) or {},
             })
 
         if mode == "auto":

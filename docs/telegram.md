@@ -31,12 +31,24 @@ Unset means anyone who finds the bot can talk to it.
 | Input | Path |
 |---|---|
 | Text | `POST /chat` |
-| Photo / image document | downloaded → `image_base64` → VisionEncoder |
-| Voice note / audio file | ffmpeg → 16 kHz mono WAV → `audio_base64` → AudioEncoder |
+| Photo / image document | downloaded → vision caption + `image_base64` → VisionEncoder |
+| Voice note / audio file | ffmpeg → WAV → faster-whisper transcript + `audio_base64` → AudioEncoder |
 | Voice reply | edge-tts (if installed) → `sendAudio`; `/voice on|off` per user |
 
 Voice replies are on by default only for voice input; `/voice on` makes every
 reply spoken, `/voice off` returns to text.
+
+Understanding is two-layered:
+
+- **Caption / transcript** is what Adam's language model reads. Images are
+  captioned by `ADAM_VISION_MODEL` (default `qwen3.7-plus` on OpenCode Go);
+  voice is transcribed locally by faster-whisper
+  (`ADAM_WHISPER_MODEL`, default `base`).
+- **Raw media** is still passed to Adam's VisionEncoder/AudioEncoder, so the
+  latent memory sees the signal too.
+
+If captioning or transcription fails, the bot falls back to "I sent a photo" /
+"I sent a voice message" and still records the sensory latent.
 
 ## Multi-user behaviour
 
@@ -53,8 +65,7 @@ reply spoken, `/voice off` returns to text.
 
 - The bot is long-polling, so only one instance may run per token (a second
   gets Telegram 409).
-- Generation latency is the backend's latency (currently an OpenAI-compatible
-  remote model); the bot shows "typing" while waiting.
+- Generation latency is the backend's latency (OpenCode Go, `deepseek-v4.1-flash`); the bot shows "typing" while waiting.
 - Photos/audio need Pillow and ffmpeg on the host; voice replies need
   `edge-tts` in the venv.
 - No moderation layer: add `ADAM_ALLOWED_USERS` before sharing the bot widely.

@@ -1,5 +1,6 @@
 import json
 import logging
+import uuid
 import torch
 import threading
 import re
@@ -72,6 +73,14 @@ class LanguageInterface:
             "Authorization": f"Bearer {api_cfg.get('key', '')}",
             "Content-Type": "application/json",
         }
+        headers.update(api_cfg.get("headers") or {})
+        endpoint = api_cfg.get("endpoint", "https://api.openai.com/v1/chat/completions")
+        if "opencode.ai/inference" in endpoint:
+            # OpenCode Go routes by session and rejects requests without it.
+            if not getattr(self, "_api_session", None):
+                self._api_session = uuid.uuid4().hex
+            headers.setdefault("x-opencode-session", self._api_session)
+            headers.setdefault("User-Agent", "adam-cognet/1.9")
         body = {
             "model": api_cfg.get("model", "gpt-4o-mini"),
             "messages": messages,
@@ -85,7 +94,7 @@ class LanguageInterface:
         reply = ""
         try:
             resp = req.post(
-                api_cfg.get("endpoint", "https://api.openai.com/v1/chat/completions"),
+                endpoint,
                 headers=headers, json=body, stream=True, timeout=timeout,
             )
             for line in resp.iter_lines():

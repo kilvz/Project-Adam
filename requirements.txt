@@ -21,3 +21,6 @@ miniaudio>=1.57
 
 # Raw image ingestion (optional path; feature vectors work without it)
 pillow>=10.0.0
+
+# Telegram voice understanding (optional)
+faster-whisper>=1.0.0

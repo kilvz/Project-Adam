@@ -7,8 +7,8 @@
 # OpenAI-compatible remote teacher (OrcaRouter) so it works while the GPU is
 # busy; set ADAM_BACKEND=local to use a local model instead.
 #
-# No secrets are written: the API key is read from ORCAROUTER_API_KEY or, if
-# absent, from ~/.config/opencode/opencode.jsonc at launch time.
+# No secrets are written: OPENCODE_API_KEY comes from the environment or from
+# OpenCode's local credential store at launch time.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -39,10 +39,14 @@ persona_path: "$REPO/personas/adam.md"
 backend:
   mode: "${ADAM_BACKEND:-api}"
   api:
-    endpoint: "${ADAM_API_ENDPOINT:-https://api.orcarouter.ai/v1/chat/completions}"
-    key: "\${ORCAROUTER_API_KEY}"
-    model: "${ADAM_API_MODEL:-orcarouter/auto}"
-    timeout: ${ADAM_API_TIMEOUT:-60}
+    endpoint: "${ADAM_API_ENDPOINT:-https://opencode.ai/inference/go/openai/v1/chat/completions}"
+    key: "\${OPENCODE_API_KEY}"
+    model: "${ADAM_API_MODEL:-deepseek-v4.1-flash}"
+    timeout: ${ADAM_API_TIMEOUT:-120}
+
+generation:
+  max_new_tokens: ${ADAM_MAX_TOKENS:-1024}
+  temperature: 0.7
 
 self_play:
   enabled: false
@@ -53,20 +57,21 @@ EOF
 }
 
 resolve_key() {
-  if [ -n "${ORCAROUTER_API_KEY:-}" ]; then return; fi
-  local oc="$HOME/.config/opencode/opencode.jsonc"
-  [ -f "$oc" ] || return 0
-  ORCAROUTER_API_KEY="$("$PYTHON" - "$oc" <<'PY'
-import re, sys
+  if [ -n "${OPENCODE_API_KEY:-}" ]; then return; fi
+  local db="$HOME/.local/share/opencode/opencode.db"
+  [ -f "$db" ] || { echo "no OPENCODE_API_KEY and no $db" >&2; return 0; }
+  OPENCODE_API_KEY="$("$PYTHON" - "$db" <<'PY'
+import json, sqlite3, sys
 try:
-    text = open(sys.argv[1], encoding="utf-8").read()
-except OSError:
-    sys.exit()
-m = re.search(r'api\.orcarouter\.ai[^}]*?"apiKey"\s*:\s*"([^"]+)"', text, re.S)
-print(m.group(1) if m else "")
+    row = sqlite3.connect(sys.argv[1]).execute(
+        "select value from credential where integration_id='opencode' and active=1 limit 1"
+    ).fetchone()
+    print(json.loads(row[0]).get("access", "") if row else "")
+except Exception:
+    print("")
 PY
 )"
-  export ORCAROUTER_API_KEY
+  export OPENCODE_API_KEY
 }
 
 current_pid() {
@@ -157,12 +162,14 @@ PY
     ;;
   bot-start)
     bot_token
+    resolve_key
     if bot_running; then echo "bot already running (pid $(cat "$BOT_PID"))"; exit 0; fi
     curl -sf -m 3 "http://$HOST:$PORT/health" >/dev/null || {
       echo "Adam API is not running; starting it first"; "$0" start; }
     echo "starting Telegram bot"
     ( cd "$RUNTIME" && \
       TELEGRAM_BOT_TOKEN="$TELEGRAM_BOT_TOKEN" ADAM_URL="http://$HOST:$PORT" \
+      OPENCODE_API_KEY="${OPENCODE_API_KEY:-}" \
       nohup setsid "$PYTHON" "$REPO/scripts/telegram_bot.py" \
         >> "$BOT_LOG" 2>&1 & echo $! > "$BOT_PID" )
     sleep 2
@@ -202,7 +209,7 @@ After=network-online.target
 Type=simple
 WorkingDirectory=$RUNTIME
 Environment=PYTHONPATH=$REPO/src
-Environment=ORCAROUTER_API_KEY=
+Environment=OPENCODE_API_KEY=
 ExecStart=$PYTHON -m uvicorn project_adam.api:app --host $HOST --port $PORT
 Restart=on-failure
 RestartSec=5
@@ -213,7 +220,7 @@ EOF
     systemctl --user daemon-reload
     systemctl --user enable --now adam.service
     echo "installed $unit"
-    echo "note: set ORCAROUTER_API_KEY in the unit or an EnvironmentFile if you do not want the extraction fallback"
+    echo "note: set OPENCODE_API_KEY in the unit or an EnvironmentFile if you do not want the extraction fallback"
     ;;
   *)
     echo "usage: $0 {start|stop|restart|status|logs|chat|config|bot-start|bot-stop|bot-status|bot-logs|install-service}"; exit 2 ;;
