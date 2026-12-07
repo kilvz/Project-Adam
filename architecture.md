@@ -538,7 +538,7 @@ OFFLINE PHASE (consolidation, "sleep"):
 
 ## Implementation
 
-The full implementation lives at `src/project_adam/` — 22 components across 35 source files, 720 tests (incl. 57 architecture compliance tests, 15 behavioral conformance tests, 15 alignment-gap tests and 1 forgetting test).
+The full implementation lives at `src/project_adam/` — 22 components across 35 source files, 725 tests (incl. 57 architecture compliance tests, 15 behavioral conformance tests, 17 alignment-gap tests and 1 forgetting test).
 
 ```
  1. SensoryEncoders: Stacked β-VAE (predictive coding hierarchy), precision-weighted prediction
@@ -604,19 +604,15 @@ faithful from what is nominal.
 
 **Still open:**
 
-6. **Emergent behaviour is measured, not proven.** `scripts/behavioral_eval.py`
-   reports the mechanism-level numbers (loss-aversion ratio, gate monotonicity,
-   calibration, partition divergence, CLS mixing). There is no human study, no
-   benchmark score, and no claim of human-likeness.
-7. **Catastrophic-forgetting resistance (property 11)** is implemented (CLS
-   interleaving) and measured: `scripts/forgetting_eval.py` teaches 8 facts,
-   consolidates, teaches 8 more, consolidates, and both sets remain retrievable
-   (8/8 top-1 before and after). Scope: knowledge stores; the LoRA adapter is
-   protected separately by the held-out eval gate.
-8. **Reward is a proxy.** `_learn_from_turn` scores the reply's outcome
-   (relevance, echo, repetition, informativeness) and blends it with an
-   engagement prior; explicit feedback is a delayed reward. It is not a human
-   label and should not be described as ground truth.
-9. **EFE uses the paper's sign.** `world_model.efe` computes
-   `expected_cost − information_gain` (`-pragmatic - KL`), matching Friston et
-   al. (2015); the earlier spec/code added KL, which rewarded uncertainty.
+6. **Human validation.** `scripts/human_eval/` provides a blind protocol,
+   scenarios and a scorer. It has not been run with independent raters, so no
+   human-likeness claim is made.
+7. **150M training.** `adam-zero/scripts/fetch_fineweb.py` streams the corpus
+   and `scaling.md` gives the timings; the run itself (~5.3 days) has not been
+   performed.
+8. **Reward is a proxy.** Reply-scored plus delayed feedback, but not a human
+   label.
+9. **Remaining approximations.** The EFE outcome predictor is amortized (the
+   spec explicitly prefers this to rollouts); STDP is temporal-order plasticity
+   over pattern steps, not spike trains; spatial anchors are hash-based
+   coordinates rather than physical motion.

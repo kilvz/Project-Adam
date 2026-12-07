@@ -14,7 +14,7 @@ Four axes are distinguished below, because they fail in different ways:
 | Axis | Status | Basis |
 |---|---|---|
 | Specification ↔ code | 🟢 aligned (22/22 faithful; 3 open limitations, not deviations) | code inspection + 57 compliance tests + 9 gap tests |
-| Code ↔ tests | 🟢 aligned | 720 tests, 712 pass without GPU; 15 behavioral + 15 gap + forgetting |
+| Code ↔ tests | 🟢 aligned | 725 tests, 717 pass without GPU; 15 behavioral + 17 gap + forgetting |
 | Docs ↔ code | 🟢 aligned (was not) | every stale count/claim fixed; `docs/history/` intentionally frozen |
 | Citations ↔ papers | 🟢 aligned (was not) | 18 references checked against Crossref/PubMed/full text |
 | Runtime end-to-end | 🟡 partially verified | ZeroLM chat + LoRA verified; integration tests blocked by GPU occupancy |
@@ -31,7 +31,7 @@ Six gaps were found by auditing code against `architecture.md`; all six are fixe
 | G1 | Reward was read from the **prompt** (`sentiment·0.6 + length·0.3`) before the reply existed; every learner consumed it | critical | `compute_outcome_reward()` scores the reply; `_learn_from_turn()` closes the loop after generation; `_apply_delayed_feedback()` credits the previous reply on the next turn |
 | G2 | Online LoRA was self-imitation: top-5 own replies, 64 tokens, fresh optimizer each time, reward from G1 | high | replay buffer, persistent optimizer, 512-token window, negatives kept, L2 anchor, eval gate with rollback |
 | G3 | No test asserted a behavioral claim; the suite checked file/attribute presence | high | `tests/test_behavioral_conformance.py` (15 tests) |
-| G4 | Docs disagreed with code (13/15/17 tools, 374/366/720 tests, stale audit) | medium | all counts reconciled; audit marked historical; Known-deviations section added |
+| G4 | Docs disagreed with code (13/15/17 tools, 374/366/725 tests, stale audit) | medium | all counts reconciled; audit marked historical; Known-deviations section added |
 | G5 | The from-scratch backend **never loaded**: `agent.py` imported `adam_zero`, the package is `zerollm`; plus a bf16/float32 adapter crash | high | `adam_zero/` alias package + import fallback; LoRA inherits dtype/device |
 | G6 | TD learning rate 1e-3 was ~50× too small for the reward scale; RPE grew instead of converging | medium | `TDCore(lr=5e-2)`; RPE 0.23 → 0.06 in 30 turns |
 | G7 | Spec contradiction: self-talk stored in WM (§6) vs "never seen by the LM" (§7a) | low | code now filters `[self-talk]` from `build_prompt` |
@@ -126,7 +126,7 @@ Still open (documented in the spec):
 
 | File | Was | Now |
 |---|---|---|
-| `README.md` | 374 tests, 13 tools, v1.8.0, "no stubs" | 720 tests, 17 tools, v1.9.0, What's-new, known-deviations pointer |
+| `README.md` | 374 tests, 13 tools, v1.8.0, "no stubs" | 725 tests, 17 tools, v1.9.0, What's-new, known-deviations pointer |
 | `architecture.md` | 15 tools, wrong citation attributions, no deviations list | 17 tools, corrected citations, references pointer, deviations list, self-talk resolved |
 | `AUDIT_REPORT.md` | presented 366/20/25 as current | marked historical, counts corrected in banner |
 | `docs/training.md` | "5 reward-sorted episodes, negatives skipped" | new LoRA pipeline (replay, gate, anchor) and outcome reward formula |
@@ -172,9 +172,9 @@ All 18 DOIs resolve. `Damasio 1996` is a review, not an empirical report.
 | `test_architecture.py` | 57 | pass | structure/formulas present as specified |
 | `test_behavioral_conformance.py` | 15 | pass | delayed credit assignment, outcome≠prompt, 2.25× asymmetry, PFC admission, adapter gate accept/reject, CLS interleaving, difficulty grading, somatic instruction |
 | `test_emergent.py` | 14 | pass (stable after pinning a stochastic test) | longitudinal signals: RPE, Q, confidence, consolidation |
-| `test_alignment_gaps.py` | 15 | pass | precision per dim, MI bound, learned grid, partition, perception |
+| `test_alignment_gaps.py` | 17 | pass | precision per dim, MI bound, learned grid, partition, perception |
 | remaining unit tests | 610 | pass | component contracts |
-| **Project-Adam total** | **712** | **pass** | excludes 8 integration tests |
+| **Project-Adam total** | **717** | **pass** | excludes 8 integration tests |
 | integration tests | 8 | **not run** | require an exclusive GPU; `llama-server` pid 84477 holds 11.7 GB |
 | adam-zero | 17 | pass | tokenizer, causality, generation, export, real-model LoRA step, alias identity |
 | `scripts/behavioral_eval.py` | — | run | loss aversion 2.1×, gate monotonic, calibration honest>inverted, |Δcos| 0.11, CLS 0.38 |
@@ -247,3 +247,22 @@ a float `prior_logvar`, TD ignored probability weighting, grid/place cells were
 never driven by conversation, and the PFC gate could drop the agent's own reply.
 It also lists the outputs that remain telemetry-only and the journal fidelity of
 each repaired mechanism.
+
+
+---
+
+## 12. Second follow-up (wiring + fidelity)
+
+Closed after `WIRING_AUDIT.md`:
+
+- EFE sign corrected to `-pragmatic - KL` (Friston et al. 2015) and pinned by a
+  test; predictor now has a held-out NLL gate.
+- STDP was never called and used the wrong weight orientation; it is wired into
+  `_train_ensemble` with an asymmetric temporal window.
+- Self-play pairs pass a quality gate; local-teacher pairs carry lower reward.
+- `POST /chat` accepts base64 image/audio; `chat()` takes `image=`/`audio=`.
+- Human-evaluation kit added (`scripts/human_eval/`), not yet run.
+- `adam-zero/scripts/fetch_fineweb.py` added for the 150M corpus.
+
+Nothing in this pass changes the verdict: mechanism-aligned, now measured, not
+human-validated.

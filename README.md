@@ -5,10 +5,10 @@
 [![CI](https://github.com/kilvz/Project-Adam/actions/workflows/ci.yml/badge.svg)](https://github.com/kilvz/Project-Adam/actions/workflows/ci.yml)
 ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)
-![Tests](https://img.shields.io/badge/tests-720%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-725%20passing-brightgreen)
 ![Version](https://img.shields.io/badge/version-1.9.0-blue)
 
-  > **Status: Fully implemented.** All 22 COGNET components exist in 35 source files inside `src/project_adam/`, verified against `architecture.md` by 57 architecture compliance tests and a behavioral conformance suite. 720 tests total. `architecture.md` ends with an explicit **Known deviations** list — read it before trusting any single claim.
+  > **Status: Fully implemented.** All 22 COGNET components exist in 35 source files inside `src/project_adam/`, verified against `architecture.md` by 57 architecture compliance tests and a behavioral conformance suite. 725 tests total. `architecture.md` ends with an explicit **Known deviations** list — read it before trusting any single claim.
 
 ### What's new in 1.9.0
 
@@ -22,7 +22,11 @@
 - **Individual differences** — each user gets a deterministic latent partition (per-dimension gain + assimilation threshold), so two users cluster the same experience differently.
 - **Raw senses** — `perception.py` turns images (64×32) and WAV audio (32×32 bands) into encoder features; MCP vision/audio tools accept paths.
 - **Behavioral harness** — `scripts/behavioral_eval.py` measures loss aversion, PFC gating, calibration, partition divergence and CLS mixing; `scripts/forgetting_eval.py` runs a two-task retention check (8/8 facts survive learning a second task).
-- **EFE corrected and wired** — expected free energy now subtracts information gain (`-pragmatic - KL`, Friston et al. 2015), the outcome predictor trains online/offline, and multimodal chat (`chat(..., image=, audio=)`) routes raw senses into working memory.
+- **EFE corrected and wired** — expected free energy now subtracts information gain (`-pragmatic - KL`, Friston et al. 2015); the outcome predictor trains online/offline behind a held-out NLL gate.
+- **STDP actually runs** — wired into DiffMemory training with an asymmetric temporal window (was defined but never called, and had a weight-orientation bug).
+- **Sensory API** — `POST /chat` accepts base64 `image_base64` / `audio_base64`; `chat(..., image=, audio=)` routes them into working memory.
+- **Self-play quality gate** — rejects short/echo/duplicate pairs and gives local (non-API) teacher pairs lower reward.
+- **Human-evaluation kit** — `scripts/human_eval/` (blind scenarios, collection, scoring with Krippendorff's alpha).
 
 Built on Qwen2.5 (0.5B/1.5B/3B) with LoRA fine-tuning, running on consumer GPUs with 4GB+ VRAM. Optionally uses a remote API endpoint for generation while continuing to train via online distillation.
 

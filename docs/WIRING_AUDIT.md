@@ -46,6 +46,9 @@ Legend: **→** output consumed · **⊘** constructed but not driven at runtime
 | W4 | Grid/place cells never driven by conversation | `path_integrate()` only callable manually | `SpatialMemory.observe_entity()` anchors relation endpoints deterministically and feeds replay; `add()` calls it |
 | W5 | The agent's own reply could be gated out of WM | PFC gate applied to all roles | gate applies to sensory input only |
 | W6 | Outcome predictor never trained offline | consolidator only updated the Bayesian model | `_update_world_model` also trains the predictor |
+| W7 | STDP defined but never invoked | no call site | `_train_ensemble` calls `_stdp_update`; orientation fixed to `post^T @ pre` |
+| W8 | Self-play stored degenerate pairs | no quality filter | short/echo/duplicate gate; local teacher pairs get lower reward |
+| W9 | API had no sensory input | `ChatRequest` text-only | base64 `image_base64`/`audio_base64` → `chat(..., image=, audio=)` |
 
 ## 3. Outputs that are still telemetry-only (not bugs, but not decisions)
 
@@ -69,7 +72,7 @@ wiring fix. They are listed so the next audit does not rediscover them.
 | Expected free energy | Friston et al. 2015 | ✅ corrected to `-pragmatic - KL` (was `+KL`, which rewarded uncertainty); predictor trained online + offline |
 | Amortized outcome predictor | Friston et al. 2015 (approximation) | 🟡 the paper uses rollouts; the MLP is an explicit engineering shortcut |
 | Entity anchoring → grid replay | Moser et al. 2008 | 🟡 metric anchors are hash-based (symbolic→metric), not physical motion |
-| STDP | Markram 1997; Bi & Poo 1998 | 🟡 code pairs layer activations at t and t+1, not spike timings |
+| STDP | Markram 1997; Bi & Poo 1998 | 🟡 asymmetric temporal window over pattern steps; not spike trains |
 | Hebbian update | Hebb 1949 | ✅ `Δw = lr(pre·post − decay·w)` |
 | Somatic marker | Damasio 1996 | ✅ online post-outcome update; prediction used next turn |
 | Self-efficacy | Bandura 1977/1997 | ✅ four sources; physiological = 1 − engagement |
@@ -84,5 +87,6 @@ wiring fix. They are listed so the next audit does not rediscover them.
 - 150M model training.
 - Vision/audio are reachable but not triggered from text chat (by design).
 - SFL reference point: spec now states the current Q(f), matching the code.
-- Multimodal input is opt-in (`chat(..., image=, audio=)`); text chat does not
-  probe for sensors.
+- Multimodal input is opt-in by design: text chat does not probe sensors, but
+  the REST API now carries images/audio explicitly.
+- Human validation kit exists (`scripts/human_eval/`) but has not been run.

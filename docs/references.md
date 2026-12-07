@@ -138,8 +138,10 @@ Two items are explicitly contested rather than "done":
 - **EFE sign (resolved).** `G = -pragmatic - epistemic` per Friston et al.
   (2015); `world_model.efe` was corrected from `+KL` to `-KL`. The earlier
   version rewarded uncertainty. Covered by a conformance test.
-- **STDP.** `diffmemory._stdp_update` pairs layer activations at `t` and `t+1`,
-  not spike times. This is the spec's simplification, not a biophysical model.
+- **STDP.** `diffmemory._stdp_update` now applies an asymmetric window over the
+  last `stdp_window` pattern steps (LTP `pre_{t-k}·post_t`, LTD
+  `post_{t-k}·pre_t`, both decaying with `exp(-k/τ)`). It is temporal-order
+  plasticity, not a spike-train simulation.
 
 Everything else (TD(λ), prospect value and weighting, Hebbian update, somatic
 markers, self-efficacy, spacing, calibration, WM buffers) is faithful at the
