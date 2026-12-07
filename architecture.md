@@ -537,7 +537,7 @@ OFFLINE PHASE (consolidation, "sleep"):
 
 ## Implementation
 
-The full implementation lives at `src/project_adam/` — 22 components across 35 source files, 714 tests (incl. 57 architecture compliance tests, 15 behavioral conformance tests and 10 alignment-gap tests).
+The full implementation lives at `src/project_adam/` — 22 components across 35 source files, 717 tests (incl. 57 architecture compliance tests, 15 behavioral conformance tests and 13 alignment-gap tests).
 
 ```
  1. SensoryEncoders: Stacked β-VAE (predictive coding hierarchy), precision-weighted prediction
@@ -614,3 +614,7 @@ faithful from what is nominal.
    (relevance, echo, repetition, informativeness) and blends it with an
    engagement prior; explicit feedback is a delayed reward. It is not a human
    label and should not be described as ground truth.
+9. **EFE sign is contested.** The formula above (`-ΣQ·logP + ΣKL`) is what
+   `world_model.efe` implements, but the common reading of Friston et al. (2015)
+   subtracts the epistemic term. Kept as specified and flagged in
+   `docs/WIRING_AUDIT.md`; not silently changed.

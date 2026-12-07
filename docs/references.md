@@ -125,3 +125,23 @@ literature. Three distinctions are worth keeping explicit:
    confidence" are properties of the equations given a meaningful reward
    signal. They are tested in `tests/test_behavioral_conformance.py` at the
    level of the equations, not against human behavioural data.
+
+
+---
+
+## 4. Mechanism fidelity (after the wiring audit)
+
+The equation-level comparison between the implemented mechanisms and the papers
+is maintained in [`WIRING_AUDIT.md`](WIRING_AUDIT.md#4-journal-fidelity-of-the-repaired-links).
+Two items are explicitly contested rather than "done":
+
+- **EFE sign.** The spec writes `G = -ΣQ·logP + ΣKL`; `world_model.efe` follows
+  it. The common reading of Friston et al. (2015) is `G = -pragmatic - epistemic`
+  (KL subtracted). The code was not silently changed; the discrepancy is
+  recorded for review.
+- **STDP.** `diffmemory._stdp_update` pairs layer activations at `t` and `t+1`,
+  not spike times. This is the spec's simplification, not a biophysical model.
+
+Everything else (TD(λ), prospect value and weighting, Hebbian update, somatic
+markers, self-efficacy, spacing, calibration, WM buffers) is faithful at the
+equation level.

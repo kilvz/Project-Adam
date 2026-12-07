@@ -5,10 +5,10 @@
 [![CI](https://github.com/kilvz/Project-Adam/actions/workflows/ci.yml/badge.svg)](https://github.com/kilvz/Project-Adam/actions/workflows/ci.yml)
 ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)
-![Tests](https://img.shields.io/badge/tests-714%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-717%20passing-brightgreen)
 ![Version](https://img.shields.io/badge/version-1.9.0-blue)
 
-  > **Status: Fully implemented.** All 22 COGNET components exist in 35 source files inside `src/project_adam/`, verified against `architecture.md` by 57 architecture compliance tests and a behavioral conformance suite. 714 tests total. `architecture.md` ends with an explicit **Known deviations** list — read it before trusting any single claim.
+  > **Status: Fully implemented.** All 22 COGNET components exist in 35 source files inside `src/project_adam/`, verified against `architecture.md` by 57 architecture compliance tests and a behavioral conformance suite. 717 tests total. `architecture.md` ends with an explicit **Known deviations** list — read it before trusting any single claim.
 
 ### What's new in 1.9.0
 
@@ -273,6 +273,7 @@ PYTHONPATH=src python3 -m pytest tests/test_architecture.py -v
 | `docs/training.md` | LoRA adaptation, RPE, online distillation |
 | `docs/references.md` | Every citation verified; which paper actually contains α=0.88, λ=2.25, γ, EFE, FOK/TOT |
 | `docs/ALIGNMENT_REPORT.md` | Spec↔code↔docs↔literature audit: what is aligned, what is measured, what is not |
+| `docs/WIRING_AUDIT.md` | Component→consumer wiring, dead links found and fixed, journal fidelity of each link |
 | `docs/memory.md` | All 6 memory systems in detail |
 | `docs/faq.md` | Troubleshooting and common questions |
 | `docs/implementation-flowchart.md` | Mermaid flowchart of component implementation order |

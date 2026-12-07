@@ -1,5 +1,8 @@
 # COGNET Wiring Map
 
+> Runtime producer→consumer audit, including dead links that were found and
+> fixed: [`WIRING_AUDIT.md`](WIRING_AUDIT.md).
+
 File-to-file connections matching the architecture pipeline (stages 1-9 from flowchart).
 
 ## Legend
