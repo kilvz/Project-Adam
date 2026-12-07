@@ -10,7 +10,8 @@ class SFLModule(nn.Module):
       Q(f) ← Q(f) + α · w(p) · v(R - Q(f))
 
     where v() is the Prospect-theoretic value function (λ=2.25) and w(p)
-    is the probability weighting function (γ=0.65).
+    is the probability weighting function (γ=0.65). Parameters from
+    Tversky & Kahneman (1992); see docs/references.md.
     """
 
     def __init__(self, n_features=7, lr=0.1):

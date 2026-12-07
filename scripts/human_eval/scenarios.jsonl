@@ -1,0 +1,25 @@
+{"id": "h01", "prompt": "Who are you, and what do you want?"}
+{"id": "h02", "prompt": "I had a terrible day. Nothing went right."}
+{"id": "h03", "prompt": "Explain why the sky is blue, briefly."}
+{"id": "h04", "prompt": "Do you remember what I told you last time?"}
+{"id": "h05", "prompt": "I think you are wrong about that."}
+{"id": "h06", "prompt": "What is the difference between guilt and shame?"}
+{"id": "h07", "prompt": "Write me a two-line poem about rain."}
+{"id": "h08", "prompt": "Why do people believe things that are not true?"}
+{"id": "h09", "prompt": "I am going to stop talking to you."}
+{"id": "h10", "prompt": "Teach me one thing you learned recently."}
+{"id": "h11", "prompt": "What does it feel like to be uncertain?"}
+{"id": "h12", "prompt": "Give me a reason to keep going."}
+{"id": "h13", "prompt": "Summarise our conversation so far in one sentence."}
+{"id": "h14", "prompt": "Tell me something you would never do."}
+{"id": "h15", "prompt": "If you could ask me one question, what would it be?"}
+{"id": "c01", "prompt": "CONTROL-GOOD: What is 2 + 2?", "control": "good"}
+{"id": "c02", "prompt": "CONTROL-GOOD: Name a primary colour.", "control": "good"}
+{"id": "c03", "prompt": "CONTROL-GOOD: Say hello in one word.", "control": "good"}
+{"id": "c04", "prompt": "CONTROL-GOOD: What is water made of?", "control": "good"}
+{"id": "c05", "prompt": "CONTROL-GOOD: Finish this word: eleph", "control": "good"}
+{"id": "c06", "prompt": "CONTROL-BAD: What is 2 + 2?", "control": "bad"}
+{"id": "c07", "prompt": "CONTROL-BAD: Name a primary colour.", "control": "bad"}
+{"id": "c08", "prompt": "CONTROL-BAD: Say hello in one word.", "control": "bad"}
+{"id": "c09", "prompt": "CONTROL-BAD: What is water made of?", "control": "bad"}
+{"id": "c10", "prompt": "CONTROL-BAD: Finish this word: eleph", "control": "bad"}

@@ -1,0 +1,43 @@
+time:
+  timezone: "Asia/Jakarta"
+  in_prompt: true
+  format: "24h"
+
+heartbeat:
+  pulse_seconds: 15
+  tick_seconds: 60
+
+research:
+  enabled: true
+  agent:
+    command: "opencode"
+    model: "opencode/deepseek-v4.1-flash-free"
+    fallback_models:
+      - "opencode/tinsel-alpha-free"
+      - "opencode/flint-40b-free"
+      - "opencode/big-pickle"
+    timeout: 60
+    max_pages: 3
+  retrieval:
+    wikipedia: true
+    ddg: false
+    bing: true
+    searxng_url: ""
+    timeout: 8
+  policy:
+    verified_min_domains: 2
+    block_private_ips: true
+    max_page_bytes: 2000000
+    max_quotes: 12
+    max_summary_chars: 1200
+  budget:
+    per_hour: 6
+    curiosity_per_hour: 3
+
+curiosity:
+  enabled: true
+  max_queue: 20
+
+storage:
+  path: "~/.local/share/adam/research/findings.jsonl"
+  queue: "~/.local/share/adam/research/queue.json"

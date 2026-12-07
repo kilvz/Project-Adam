@@ -285,3 +285,26 @@ backend:
 In **local** mode, generation runs on the local Qwen model (loaded on GPU).
 In **api** mode, generation goes through the remote API endpoint configured in `config.yaml`. Falls back to local if the API is unreachable.
 In **auto** mode, low-tier hardware (≤4GB Pascal) automatically uses API, mid/high tier uses local.
+
+## Multi-participant chat (human evaluation)
+
+`POST /chat` honours `user_id` explicitly:
+
+```json
+{"message": "hello", "user_id": "participant-42"}
+```
+
+Each id gets its own profile, LoRA adapter directory and latent partition, so
+one process can serve many participants. If `user_id` is absent, the agent falls
+back to name detection ("my name is ...") and finally to `Stranger`.
+
+Optional raw senses (base64):
+
+```json
+{"message": "what is this?", "user_id": "p42",
+ "image_base64": "<png/jpeg bytes>", "audio_base64": "<PCM WAV bytes>"}
+```
+
+CORS is enabled for browser clients (`allow_origins=["*"]`); restrict it before
+public deployment.
+

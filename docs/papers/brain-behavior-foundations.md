@@ -2,6 +2,9 @@
 
 Foundational peer-reviewed papers on human brain function, cognition, learning, memory, decision-making, and behavior. All DOIs verified against publisher databases.
 
+> Canonical, claim-level bibliography: [`../references.md`](../references.md).
+> Where this file and `references.md` disagree, `references.md` wins.
+
 ---
 
 ## 1. Learning & Memory Systems
@@ -155,7 +158,7 @@ Foundational peer-reviewed papers on human brain function, cognition, learning, 
 - **PubMed:** 27409075
 - **Core claim:** Metacognition consists of (a) metacognitive knowledge — stored beliefs about persons, tasks, and strategies; and (b) metacognitive experiences — conscious feelings about the ongoing cognitive enterprise (e.g., feeling of knowing, feeling of difficulty). Children are limited in both.
 - **Citation count:** >20,000
-- **Relevance to Adam:** Foundational paper for MetacognitiveController. The five metacognitive actions (EXPLORE, STOP_AND_THINK, ASK_FOR_HELP, REPLAY, SWITCH_STRATEGY) map to Flavell's "metacognitive experiences" — monitoring and regulating cognition. Confidence estimation = feeling of knowing.
+- **Relevance to Adam:** Foundational paper for MetacognitiveController. The five metacognitive actions (EXPLORE, STOP_AND_THINK, ASK_FOR_HELP, REPLAY, SWITCH_STRATEGY) map to Flavell's "metacognitive experiences" — monitoring and regulating cognition. Note: "feeling of knowing" as a named paradigm is Hart (1965); tip-of-the-tongue is Brown & McNeill (1966); calibration is Nelson & Narens (1990). See `docs/references.md`.
 
 ---
 
@@ -167,7 +170,7 @@ Foundational peer-reviewed papers on human brain function, cognition, learning, 
 - **PubMed:** 20068583
 - **Core claim:** The brain minimizes free energy (a bound on surprise) through action and perception. Perception = updating internal generative models to better predict sensory input. Action = sampling the environment to make sensations match predictions. Multiple brain theories (neural Darwinism, predictive coding, optimal control) can be unified under this single optimization principle.
 - **Citation count:** >10,000
-- **Relevance to Adam:** The free-energy framework explains why surprise/RPE is the central learning signal. DiffMemory's surprise-gated storage, SFL's curiosity-driven exploration, WorldModel's prediction-error-driven updates, and MetacognitiveController's `should_explore()` all instantiate free-energy minimization.
+- **Relevance to Adam:** The free-energy framework explains why surprise/RPE is the central learning signal. Expected free energy (the pragmatic + epistemic objective used by the ActionSelector) is formalised in Friston et al. (2015), not in this 2010 review. DiffMemory's surprise-gated storage, SFL's curiosity-driven exploration, WorldModel's prediction-error-driven updates, and MetacognitiveController's `should_explore()` all instantiate free-energy minimization.
 
 ---
 
@@ -230,7 +233,7 @@ Foundational peer-reviewed papers on human brain function, cognition, learning, 
 | **ProceduralMemory** | Squire (2004) — nondeclarative; Schultz et al. (1997) — dopamine-gated skill learning |
 | **SpatialMemory** | O'Keefe & Dostrovsky (1971); Moser et al. (2008) |
 | **DiffMemory** | Hebb (1949); Bliss & Lømo (1973); Edelman (1987); Friston (2010) |
-| **TDCore (RLCore)** | Schultz et al. (1997) — dopamine = TD error; Kahneman & Tversky (1979) — asymmetric reward valuation |
+| **TDCore (RLCore)** | Schultz et al. (1997) — dopamine = TD error; Tversky & Kahneman (1992) — α=0.88, λ=2.25 (shape: Kahneman & Tversky 1979) |
 | **SFL** | Schultz et al. (1997) — Q-learning parallels dopamine; Friston (2010) — curiosity as free-energy minimization |
 | **WorldModel** | Friston (2010) — generative models; McClelland et al. (1995) — structured neocortical knowledge |
 | **MetacognitiveController** | Flavell (1979); Bandura (1977); Miller & Cohen (2001) |

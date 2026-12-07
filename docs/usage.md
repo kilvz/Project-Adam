@@ -72,7 +72,7 @@ See [API docs](api.md) for endpoints.
 python3 -m project_adam --mcp
 ```
 
-Starts an MCP stdio server exposing 15 tools for external AI integration:
+Starts an MCP stdio server exposing 17 tools for external AI integration:
 query knowledge, teach episodes, consolidate, switch personas, control self-play,
 load/switch models.
 Requires: `pip install mcp>=1.27.0`
@@ -117,7 +117,7 @@ backend:
   mode: "api"
 ```
 
-Local model still loads for LoRA training (online distillation).
+A local model still loads for LoRA training (online distillation); API-only mode cannot update weights and logs this once.
 
 ## Generation Speed
 

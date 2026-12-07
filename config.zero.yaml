@@ -1,0 +1,19 @@
+# Run Project Adam on a from-scratch ZeroLM instead of Qwen2.5.
+# Export a model first:  python -c "from zerollm.backend import export_model; ..."
+# Then copy this file over config.yaml.
+
+device: cuda
+base_model: "/home/pplg/projects/adam-zero/models/bible-zero"
+model_chain: []
+
+memory_dir: agent_memory
+persona_path: personas/adam.md
+
+backend:
+  mode: "local"
+
+# The ZeroLM tokenizer is 5,120 tokens with a 512-token context; keep prompts short.
+generation:
+  max_new_tokens: 128
+  temperature: 0.8
+  top_p: 0.9

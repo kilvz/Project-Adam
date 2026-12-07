@@ -1,3 +1,4 @@
+import re
 import time
 import torch
 import json
@@ -15,7 +16,22 @@ import logging
 from .config import (BASE_MODEL, MODEL_0_5B,
                      MODEL_CHAIN, DEVICE, HARDWARE_TIER,
                      get_memory_dir, get_4bit_config,
-                     BACKEND_CONFIG, SELF_PLAY_CONFIG, DIFFMEMORY_CONFIG, SOMATIC_CONFIG)
+                     BACKEND_CONFIG, SELF_PLAY_CONFIG, DIFFMEMORY_CONFIG,
+                     SOMATIC_CONFIG, LORA_CONFIG, OUTCOME_CONFIG, PLUGIN_CONFIG)
+
+try:  # optional: from-scratch ZeroLM backend
+    from adam_zero.backend import is_zero_model_dir, load_zero_model
+    from adam_zero.lora import apply_lora, zero_lora
+    _HAS_ZERO_BACKEND = True
+except ImportError:
+    try:  # the distribution is `adam-zero` but the native package is `zerollm`
+        from zerollm.backend import is_zero_model_dir, load_zero_model
+        from zerollm.lora import apply_lora, zero_lora
+        _HAS_ZERO_BACKEND = True
+    except ImportError:
+        _HAS_ZERO_BACKEND = False
+        is_zero_model_dir = lambda path: False  # noqa: E731
+        load_zero_model = apply_lora = zero_lora = None
 
 logger = logging.getLogger(__name__)
 from .persona import Persona
@@ -32,9 +48,10 @@ from .metacog import MetacognitiveController
 from .search import WebSearch
 from .consolidator import OfflineConsolidator
 from .selector import ActionSelector
-from .rl_core import TDCore as _TDCore
+from .rl_core import TDCore as _TDCore, detect_feedback
 from .world_model import WorldModel
 from .somatic import SomaticMarker
+from .plugins import PluginHost
 from .efficacy import SelfEfficacyTracker
 
 
@@ -45,28 +62,40 @@ class CognitiveAgent:
         is_4bit = False
         self.model = None
         self.tokenizer = None
-        candidates = MODEL_CHAIN
-        for candidate in candidates:
+        self._zero_backend = False
+        # A from-scratch ZeroLM directory can replace HF Qwen entirely.
+        if _HAS_ZERO_BACKEND and is_zero_model_dir(BASE_MODEL):
             try:
-                model_id = candidate
-                self.tokenizer = AutoTokenizer.from_pretrained(model_id)
-                if candidate == MODEL_0_5B:
-                    self.model = AutoModelForCausalLM.from_pretrained(
-                        model_id, torch_dtype=torch.float16, device_map=DEVICE,
-                    )
-                    is_4bit = False
-                else:
-                    self.model = AutoModelForCausalLM.from_pretrained(
-                        model_id,
-                        quantization_config=get_4bit_config(),
-                        device_map=DEVICE, torch_dtype=torch.float16,
-                    )
-                    is_4bit = True
-                break
+                self.model, self.tokenizer = load_zero_model(BASE_MODEL, device=DEVICE)
+                self._zero_backend = True
+                logger.info("Loaded ZeroLM (from-scratch) backend: %s", BASE_MODEL)
             except Exception as e:
-                is_4bit = False
-                logger.warning("Failed to load %s: %s", candidate, e)
-                continue
+                logger.warning("ZeroLM load failed (%s) — falling back to HF", e)
+                self.model = None
+                self.tokenizer = None
+        if self.model is None:
+            candidates = MODEL_CHAIN
+            for candidate in candidates:
+                try:
+                    model_id = candidate
+                    self.tokenizer = AutoTokenizer.from_pretrained(model_id)
+                    if candidate == MODEL_0_5B:
+                        self.model = AutoModelForCausalLM.from_pretrained(
+                            model_id, torch_dtype=torch.float16, device_map=DEVICE,
+                        )
+                        is_4bit = False
+                    else:
+                        self.model = AutoModelForCausalLM.from_pretrained(
+                            model_id,
+                            quantization_config=get_4bit_config(),
+                            device_map=DEVICE, torch_dtype=torch.float16,
+                        )
+                        is_4bit = True
+                    break
+                except Exception as e:
+                    is_4bit = False
+                    logger.warning("Failed to load %s: %s", candidate, e)
+                    continue
 
         self.model_name = model_id if self.model is not None else None
         self.backend = BACKEND_CONFIG.get("mode", "local")
@@ -132,9 +161,24 @@ class CognitiveAgent:
         )
 
         self._current_adapter = "base"
+        self._last_reply = ""
+        self._last_user_input = None
+        self._lora_optimizer = None
+        self._lora_replay = []
+        self._lora_val = []
+        self._lora_best_val = float("inf")
+        self._lora_warned_no_model = False
+        self._lora_seen = 0
+        self._teacher_source = "none"
         self._adapter_dir = get_memory_dir() / "adapters"
         self._adapter_dir.mkdir(exist_ok=True)
-        if self.model is not None and _HAS_PEFT:
+        if self.model is not None and self._zero_backend:
+            wrapped = apply_lora(self.model, targets=("q_proj", "v_proj"), r=8, alpha=16)
+            self.model.eval()
+            lora_trainable = sum(p.numel() for p in self.model.parameters() if p.requires_grad)
+            logger.info("ZeroLM LoRA adapters: %d projections, %s trainable params (%s)",
+                        wrapped, f"{lora_trainable:,}", self._current_adapter)
+        elif self.model is not None and _HAS_PEFT:
             self._lora_config = LoraConfig(
                 r=8, lora_alpha=16, target_modules=["q_proj", "v_proj"],
                 lora_dropout=0.05, bias="none", task_type="CAUSAL_LM",
@@ -273,6 +317,8 @@ class CognitiveAgent:
         from .persona_manager import PersonaManager
         self.persona_manager = PersonaManager()
 
+        self.plugins = PluginHost(self, PLUGIN_CONFIG.get("paths", []))
+
         self._idle_consolidation_thread = _threading.Thread(
             target=self._idle_consolidation_loop, daemon=True,
         )
@@ -323,86 +369,34 @@ class CognitiveAgent:
                 sem_confidence = float(results[0][2])
         return [sentiment, engagement, interaction_norm, topic_count, sfl_q, enc_sparsity, sem_confidence], enc_complexity, text_complexity
 
-    def chat(self, user_input, token_callback=None):
-        with self._model_lock:
-            if self._model_status == "loading":
-                return "My model is currently loading. Please wait a moment and try again."
-            if self._model_status == "error":
-                return f"My model encountered an error: {self._model_error}. Use adam_load_model to switch to a different model."
-        self.working_memory.add("user", user_input)
-        self.working_memory.set_goal("understand the user and respond thoughtfully")
+    def _learn_from_turn(self, user_input, reply, prior, td_features,
+                         enc_complexity, text_complexity):
+        """Close the credit-assignment loop once the reply exists.
 
-        known_names = self.user_profiles.list_users()
-        detected = self.language.detect_user(user_input, known_names)
-        if detected:
-            is_new = detected not in known_names
-            if detected != getattr(self, "_current_user", "") and getattr(self, "_current_user", ""):
-                self.working_memory.clear()
-            self.current_profile = self.user_profiles.set_current(detected)
-            if is_new:
-                logger.info("hello %s, storing your profile", detected)
-            else:
-                logger.info("welcome back %s", detected)
-            self._switch_adapter(detected)
-
-        elif self.current_profile is None:
-            self.current_profile = self.user_profiles.get_or_create("Stranger")
-        self._current_user = self.current_profile.get("name", "")
-        current_username = self._current_user
-
-        facts = self.semantic_memory.extract_facts(user_input)
-        for cat, fact in facts:
-            self.semantic_memory.add(cat, fact)
-            self.episodic_memory.add(fact, reward=0.7, username=current_username)
-
-        speaker_conf = self.language.compute_utterance_likeness(user_input)
-        self.world_model.observe_from_text(user_input, speaker_conf)
-
-        spatial_rels = self.spatial_memory.extract_from_text(user_input)
-        for rel in spatial_rels:
-            self.episodic_memory.add(f"[spatial] {rel} mentioned", reward=0.3, username=current_username)
-
-        is_question = any(user_input.lower().startswith(w)
-                          for w in ["what", "why", "how", "when", "where",
-                                    "who", "which", "does", "is", "are", "can"]) \
-                      and "?" in user_input
-        if is_question and not facts:
-            sem_retrieval = self.semantic_memory.retrieve(user_input, 3)
-            sem_conf = max([s for _, _, s in sem_retrieval], default=0)
-            self.metacognitive.record_retrieval(sem_conf, bool(sem_retrieval))
-            if sem_conf < 0.25:
-                result = self.web_search.search(user_input)
-                if result:
-                    for cat in ["name", "location", "likes", "preference", "dislikes"]:
-                        if cat in user_input.lower():
-                            self.semantic_memory.add(cat, result[:200])
-                            break
-                    else:
-                        self.semantic_memory.add("web_knowledge", result[:300])
-                    self.episodic_memory.add(f"[auto-search] {result[:200]}", reward=0.4, username=current_username)
-                knowledge = self.web_search.search_knowledge(user_input)
-                if knowledge:
-                    self.semantic_memory.add("knowledge", knowledge[:300])
-                    self.episodic_memory.add(f"[knowledge] {knowledge[:200]}", reward=0.3, username=current_username)
-
-        if facts:
-            hypothesis = f"User seems to be sharing information about {' and '.join(c for c, _ in facts)}"
-        elif is_question:
-            hypothesis = f"User is asking: {user_input}"
-        else:
-            hypothesis = f"User said: {user_input[:80]}"
-        self.working_memory.push_hypothesis(hypothesis)
-
-        self.episodic_memory.add(user_input, context=str(self.working_memory.get_context(4)), backend=self.backend, username=current_username)
-
-        reward = _TDCore.compute_reward(user_input, self.current_profile, self.episodic_memory.embedder)
-
-        td_features, enc_complexity, text_complexity = self._build_td_features(user_input, reward)
+        R = 0.7 * outcome(reply) + 0.3 * engagement_prior. The outcome term is
+        what the reference architecture assumes: a signal that depends on what
+        the agent actually said. Explicit feedback is stronger and arrives one
+        turn late (_apply_delayed_feedback).
+        """
+        outcome = _TDCore.compute_outcome_reward(
+            user_input, reply,
+            prev_reply=getattr(self, "_last_reply", ""),
+            embedder=self.episodic_memory.embedder,
+            repeat_ok=(user_input == getattr(self, "_last_user_input", None)),
+        )
+        reward = max(-1.0, min(1.0,
+            OUTCOME_CONFIG["outcome_weight"] * outcome
+            + OUTCOME_CONFIG["prior_weight"] * prior))
         ref_point = self.current_profile.get("avg_sentiment", 0.0) if self.current_profile else 0.0
-        rpe = self.td_core.update(reward, td_features, reference_point=ref_point)
+        rpe = self.td_core.update(
+            reward, td_features, reference_point=ref_point,
+            probability=float(self.metacognitive._last_confidence or 0.5),
+        )
 
         if self.episodic_memory.episodes:
             self.episodic_memory.episodes[-1].update({
+                "reward": reward,
+                "outcome": outcome,
                 "rpe": rpe,
                 "td_features": td_features,
                 "enc_sparsity": td_features[5],
@@ -410,6 +404,7 @@ class CognitiveAgent:
                 "text_complexity": text_complexity,
             })
 
+        # Predictive-coding encoder learns from the outcome-driven RPE.
         if self.episodic_memory.embedder is not None:
             emb = self.episodic_memory.encode(user_input)
             if emb.shape[-1] == self.sensory_encoder.encoder[0].in_features:
@@ -433,9 +428,184 @@ class CognitiveAgent:
         if self.episodic_memory.episodes:
             self.episodic_memory.episodes[-1]["sfl_q"] = q_value
 
-        sentiment_val = self.current_profile.get("avg_sentiment", 0.0) if self.current_profile else 0.0
+        sentiment_val = (
+            self.current_profile.get("avg_sentiment", 0.0) if self.current_profile else 0.0
+        )
         engagement_val = min(1.0, len(user_input) / 100.0)
-        self.efficacy_tracker.update(rpe, sfl_q=q_value, sentiment=sentiment_val, engagement=engagement_val)
+        self.efficacy_tracker.update(
+            rpe, sfl_q=q_value, sentiment=sentiment_val, engagement=engagement_val,
+        )
+
+        if self.current_profile is not None:
+            self.current_profile["last_reward"] = round(reward, 4)
+            self.current_profile["last_outcome"] = round(outcome, 4)
+            self.current_profile["last_rpe"] = round(rpe, 4)
+
+        self._last_reply = reply if isinstance(reply, str) else ""
+        self._last_user_input = user_input
+        return reward, rpe, q_value
+
+    def _apply_delayed_feedback(self, polarity, strength):
+        """Attribute explicit user feedback to the previous reply (one turn late).
+
+        This is real credit assignment: the outcome is the user's reaction to
+        what Adam said, which is only observable on the next turn.
+        """
+        episodes = self.episodic_memory.episodes
+        if not episodes:
+            return
+        prev = episodes[-1]
+        if not str(prev.get("action") or "").strip():
+            return
+
+        signal = float(polarity) * float(strength)
+        old = float(prev.get("reward", 0.0) or 0.0)
+        # Feedback dominates the proxy heuristic.
+        w = OUTCOME_CONFIG["feedback_weight"]
+        new = max(-1.0, min(1.0, (1.0 - w) * old + w * signal))
+        prev["reward"] = new
+        prev["feedback"] = signal
+        prev["rpe"] = float(prev.get("rpe", 0.0) or 0.0) + 0.5 * signal
+
+        if self.current_profile is not None:
+            rh = self.current_profile.get("reward_history")
+            if rh:
+                rh[-1] = round(new, 3)
+            self.current_profile["feedback_total"] = round(
+                float(self.current_profile.get("feedback_total", 0.0)) + signal, 4,
+            )
+
+        self.procedural_memory.update_from_rpe(signal)
+        self._update_rule_weights(new)
+        try:
+            sentiment = (
+                self.current_profile.get("avg_sentiment", 0.0) if self.current_profile else 0.0
+            )
+            self.efficacy_tracker.update(signal, sentiment=sentiment)
+        except Exception:
+            logger.debug("efficacy update from feedback failed", exc_info=True)
+        logger.info("[feedback] previous reply %+.2f (strength %.2f) -> reward %.2f",
+                    signal, strength, new)
+
+    def chat(self, user_input, token_callback=None, image=None, audio=None,
+             user_id=None):
+        with self._model_lock:
+            if self._model_status == "loading":
+                return "My model is currently loading. Please wait a moment and try again."
+            if self._model_status == "error":
+                return f"My model encountered an error: {self._model_error}. Use adam_load_model to switch to a different model."
+        self.working_memory.add("user", user_input)
+        if image is not None or audio is not None:
+            self._ingest_multimodal(image=image, audio=audio)
+        self.working_memory.set_goal("understand the user and respond thoughtfully")
+
+        known_names = self.user_profiles.list_users()
+        detected = self.language.detect_user(user_input, known_names)
+        # An explicit id (API / web client) takes precedence over name detection,
+        # so many participants can share one process.
+        explicit_user = str(user_id).strip() if user_id else ""
+        if explicit_user:
+            if explicit_user != getattr(self, "_current_user", "") and getattr(self, "_current_user", ""):
+                self.working_memory.clear()
+            self.current_profile = self.user_profiles.set_current(explicit_user)
+            self._switch_adapter(explicit_user)
+        elif detected:
+            is_new = detected not in known_names
+            if detected != getattr(self, "_current_user", "") and getattr(self, "_current_user", ""):
+                self.working_memory.clear()
+            self.current_profile = self.user_profiles.set_current(detected)
+            if is_new:
+                logger.info("hello %s, storing your profile", detected)
+            else:
+                logger.info("welcome back %s", detected)
+            self._switch_adapter(detected)
+
+        elif self.current_profile is None:
+            self.current_profile = self.user_profiles.get_or_create("Stranger")
+        self._current_user = self.current_profile.get("name", "")
+        current_username = self._current_user
+        # Each user gets a stable latent partition (property 10).
+        self.semantic_memory.set_identity(current_username)
+        self.plugins.on_turn(user_input)
+        extra_system = self.plugins.before_prompt()
+        time_q = bool(re.search(
+            r"\b(what time|what date|what day|current time|today|tonight)\b",
+            user_input, re.I,
+        ))
+
+        # Delayed outcome: explicit feedback in THIS message evaluates the
+        # PREVIOUS reply, so credit it to the previous episode before acting.
+        feedback, feedback_strength = detect_feedback(user_input)
+        if feedback and self.episodic_memory.episodes:
+            self._apply_delayed_feedback(feedback, feedback_strength)
+
+        facts = self.semantic_memory.extract_facts(user_input)
+        for cat, fact in facts:
+            self.semantic_memory.add(cat, fact)
+            self.episodic_memory.add(fact, reward=0.7, username=current_username)
+
+        speaker_conf = self.language.compute_utterance_likeness(user_input)
+        self.world_model.observe_from_text(user_input, speaker_conf)
+
+        spatial_rels = self.spatial_memory.extract_from_text(user_input)
+        for rel in spatial_rels:
+            self.episodic_memory.add(f"[spatial] {rel} mentioned", reward=0.3, username=current_username)
+
+        is_question = any(user_input.lower().startswith(w)
+                          for w in ["what", "why", "how", "when", "where",
+                                    "who", "which", "does", "is", "are", "can"]) \
+                      and "?" in user_input
+        if is_question and not facts:
+            sem_retrieval = self.semantic_memory.retrieve(user_input, 3)
+            sem_conf = max([s for _, _, s in sem_retrieval], default=0)
+            self.metacognitive.record_retrieval(sem_conf, bool(sem_retrieval))
+            if sem_conf < 0.25:
+                packet = self.plugins.research(user_input)
+                if packet and packet.get("summary"):
+                    label = ("verified by two independent sources"
+                             if packet.get("verified")
+                             else "single-source, unverified")
+                    extra_system.append(
+                        f"Web finding ({label}): {packet['summary']}"
+                    )
+                    self.episodic_memory.add(
+                        f"[research] {packet['summary'][:200]}",
+                        reward=0.6, username=current_username,
+                    )
+                else:
+                    result = self.web_search.search(user_input)
+                    if result:
+                        for cat in ["name", "location", "likes", "preference", "dislikes"]:
+                            if cat in user_input.lower():
+                                self.semantic_memory.add(cat, result[:200])
+                                break
+                        else:
+                            self.semantic_memory.add("web_knowledge", result[:300])
+                        self.episodic_memory.add(f"[auto-search] {result[:200]}", reward=0.4, username=current_username)
+                    knowledge = self.web_search.search_knowledge(user_input)
+                    if knowledge:
+                        self.semantic_memory.add("knowledge", knowledge[:300])
+                        self.episodic_memory.add(f"[knowledge] {knowledge[:200]}", reward=0.3, username=current_username)
+
+        if facts:
+            hypothesis = f"User seems to be sharing information about {' and '.join(c for c, _ in facts)}"
+        elif is_question:
+            hypothesis = f"User is asking: {user_input}"
+        else:
+            hypothesis = f"User said: {user_input[:80]}"
+        self.working_memory.push_hypothesis(hypothesis)
+
+        self.episodic_memory.add(user_input, context=str(self.working_memory.get_context(4)), backend=self.backend, username=current_username)
+
+        # Engagement prior only. The reward the agent actually learns from is
+        # the OUTCOME of its reply, scored after generation (_learn_from_turn).
+        prior = _TDCore.compute_reward(
+            user_input, self.current_profile, self.episodic_memory.embedder,
+        )
+
+        td_features, enc_complexity, text_complexity = self._build_td_features(user_input, prior)
+        last_rpe = self.current_profile.get("last_rpe", 0.0) if self.current_profile else 0.0
+        last_q = self.current_profile.get("last_q", 0.0) if self.current_profile else 0.0
 
         topics = self.semantic_memory.extract_topics(user_input, self.episodic_memory.embedder)
         for sid in list(self.semantic_memory.schemas.keys())[:2]:
@@ -445,7 +615,7 @@ class CognitiveAgent:
                 sc.append({"from": sid, "to": related[0][0], "via": related[0][1]})
                 if len(sc) > 100:
                     self.current_profile["schema_connections"] = sc[-100:]
-        self._update_user_profile(user_input, reward, topics)
+        self._update_user_profile(user_input, prior, topics)
         kw_username = self.current_profile.get("name") if self.current_profile else None
         kw_results = self.episodic_memory.search_by_keyword(user_input, username=kw_username)
         if kw_results:
@@ -455,12 +625,12 @@ class CognitiveAgent:
                 self.current_profile["keyword_matches"] = km[-100:]
         self._mint_custom_rules(user_input)
 
-        self.procedural_memory.update_from_rpe(rpe)
-        if reward < 0:
+        self.procedural_memory.update_from_rpe(last_rpe)
+        if prior < 0:
             self.procedural_memory.record_failure(user_input)
 
         confidence, _ = self.metacognitive.estimate_confidence(None)
-        talk_reason = self.metacognitive.should_self_talk(confidence, q_value)
+        talk_reason = self.metacognitive.should_self_talk(confidence, last_q)
         self_talk = self.language.generate_self_talk(talk_reason, user_input, teacher_fn=self.teacher_generate)
 
         procedural_hint = self.procedural_memory.retrieve(user_input)
@@ -494,7 +664,7 @@ class CognitiveAgent:
                 sentiment = self.current_profile.get("avg_sentiment", 0.0)
                 engagement = min(1.0, len(user_input) / 100.0)
                 somatic_features = self.somatic_marker.build_features(
-                    self.current_profile, rpe, sentiment, engagement
+                    self.current_profile, last_rpe, sentiment, engagement
                 )
                 somatic_pred, somatic_hidden = self.somatic_marker.forward(somatic_features)
                 self.current_profile["somatic_state"] = somatic_hidden.tolist()
@@ -505,10 +675,27 @@ class CognitiveAgent:
         reply, used_search, web_context, meta_action = self.action_selector.select(
             user_input, self.working_memory.get_gated_context(),
             user_profile=self.current_profile,
-            sfl_q=q_value, temperature=temperature,
+            sfl_q=last_q, temperature=temperature,
             token_callback=token_callback,
             time_pressure=time_pressure,
             somatic_bias=somatic_bias,
+            extra_system=extra_system,
+            instruction_override=(
+                "Answer the user's question directly. For the current time or "
+                "date, state the exact value given in the context. Do not claim "
+                "to lack a clock."
+            ) if time_q else None,
+        )
+
+        if time_q:
+            now_text = self.plugins.now_text()
+            if now_text:
+                # The persona prompt tends to role-play not having a clock;
+                # answer this factual question from the machine clock.
+                reply = f"It is {now_text}. I read that from the machine clock."
+
+        reward, rpe, q_value = self._learn_from_turn(
+            user_input, reply, prior, td_features, enc_complexity, text_complexity,
         )
 
         self.action_selector.record_efe_outcome(rpe)
@@ -578,7 +765,7 @@ class CognitiveAgent:
 
         if self.current_profile is not None:
             count = self.current_profile.get("interaction_count", 0)
-            if count > 0 and count % 10 == 0:
+            if count > 0 and count % max(1, LORA_CONFIG.get("every_n_interactions", 10)) == 0:
                 self._lora_train_step(rpe)
                 self._save_cognitive_state()
 
@@ -667,55 +854,230 @@ class CognitiveAgent:
                     sorted(adopted.items(), key=lambda x: -x[1]["count"])[:20]
                 )
 
+    def _lora_example(self, ep):
+        """Format one episode as a masked chat example, or None if unusable."""
+        text = ep.get("text", "")
+        action = ep.get("action", "")
+        if not text or not action or len(text) < 5 or len(action) < 2:
+            return None
+        return (
+            f"<|im_start|>user\n{text}<|im_end|>\n"
+            f"<|im_start|>assistant\n{action}<|im_end|>"
+        )
+
     def _lora_format_examples(self, episodes, max_examples=8):
         examples = []
         for ep in episodes[-max_examples:]:
-            text = ep.get("text", "")
-            action = ep.get("action", "")
-            if not text or not action or len(text) < 5 or len(action) < 2:
-                continue
-            text = f"<|im_start|>user\n{text}<|im_end|>\n<|im_start|>assistant\n{action}<|im_end|>"
-            examples.append(text)
+            ex = self._lora_example(ep)
+            if ex:
+                examples.append(ex)
         return examples
 
+    def _lora_encode(self, example):
+        """Tokenize an example and mask everything before the assistant turn."""
+        cfg = LORA_CONFIG
+        enc = self.tokenizer(
+            example, return_tensors="pt", truncation=True,
+            max_length=cfg["max_length"],
+        ).to(next(self.model.parameters()).device)
+        labels = enc["input_ids"].clone()
+        assist_ids = self.tokenizer("<|im_start|>assistant", add_special_tokens=False)["input_ids"]
+        if assist_ids:
+            assist_tok = assist_ids[0]
+            idx = (labels[0] == assist_tok).nonzero()
+            if idx.numel() > 0:
+                labels[0, :idx[0, 0]] = -100
+        return enc, labels
+
+    def _lora_loss(self, items):
+        """Mean reward-weighted loss over `items` (no grad updates)."""
+        total, n = 0.0, 0
+        for ep in items:
+            ex = self._lora_example(ep)
+            if not ex:
+                continue
+            enc, labels = self._lora_encode(ex)
+            out = self.model(**enc, labels=labels, use_cache=False)
+            loss = out.loss
+            if loss is None or torch.isnan(loss):
+                continue
+            reward = max(-1.0, min(1.0, float(ep.get("reward", 0.0) or 0.0)))
+            total += float(loss.detach()) * (0.5 + 0.5 * (reward + 1.0))
+            n += 1
+        return total / n if n else None
+
     def _lora_train_step(self, rpe=1.0):
+        """Adapt the per-user LoRA adapter from this user's own outcomes.
+
+        Fixes over the previous version:
+          * trains on the outcome-weighted reward, including negative examples
+          * persistent optimizer and replay buffer (no cold restarts, no
+            self-imitation collapse)
+          * 512-token window instead of 64
+          * anti-drift L2 anchor on the adapter
+          * eval gate: an update that worsens held-out loss is rolled back
+        """
+        cfg = LORA_CONFIG
+        if not cfg.get("enabled", True):
+            return
         if self.model is None or self.tokenizer is None:
+            if BACKEND_CONFIG.get("mode") == "api" and not self._lora_warned_no_model:
+                logger.warning(
+                    "Online LoRA distillation needs a local model. API-only mode "
+                    "keeps memory/policy learning but cannot update weights."
+                )
+                self._lora_warned_no_model = True
             return
-        episodes = self.episodic_memory.episodes
-        if len(episodes) < 5:
-            return
-        candidates = [e for e in episodes[-30:]]
-        candidates.sort(key=lambda e: e.get("reward", 0), reverse=True)
-        if not candidates:
-            return
-        texts = self._lora_format_examples(candidates, max_examples=5)
-        if not texts:
-            return
+
         trainable = [p for p in self.model.parameters() if p.requires_grad]
         if not trainable:
             return
+
+        try:
+            self._lora_train_step_inner(trainable, cfg)
+        except Exception:
+            self.model.eval()
+            logger.warning("LoRA adaptation step failed", exc_info=True)
+
+    def _lora_train_step_inner(self, trainable, cfg):
+        import random
+
+        episodes = [e for e in self.episodic_memory.episodes if e.get("action")]
+        if len(episodes) < cfg["min_examples"]:
+            return
+
+        # Refresh replay buffer (deduped, bounded).
+        seen = {(e["text"][:80], e["action"][:80]) for e in self._lora_replay}
+        recent = episodes[-cfg["batch_size"] * 4:]
+        for ep in recent:
+            key = (str(ep.get("text", ""))[:80], str(ep.get("action", ""))[:80])
+            if key in seen:
+                continue
+            seen.add(key)
+            self._lora_seen = getattr(self, "_lora_seen", 0) + 1
+            item = {
+                "text": ep.get("text", ""),
+                "action": ep.get("action", ""),
+                "reward": float(ep.get("reward", 0.0) or 0.0),
+            }
+            if len(self._lora_val) < cfg["val_size"] and self._lora_seen % 5 == 0:
+                self._lora_val.append(item)
+            else:
+                self._lora_replay.append(item)
+        if len(self._lora_replay) > cfg["replay_size"]:
+            self._lora_replay = self._lora_replay[-cfg["replay_size"]:]
+
+        if len(self._lora_replay) < cfg["min_examples"]:
+            return
+
+        # Half recent (on-policy), half replay (off-policy) — prevents collapse
+        # onto the last few turns.
+        n_recent = max(1, cfg["batch_size"] // 2)
+        n_replay = max(1, cfg["batch_size"] - n_recent)
+        batch = recent[-n_recent:] + random.sample(
+            self._lora_replay, min(n_replay, len(self._lora_replay)),
+        )
+
+        val_items = self._lora_val or random.sample(
+            self._lora_replay, min(cfg["val_size"], len(self._lora_replay)),
+        )
+
+        if self._lora_optimizer is None:
+            self._lora_optimizer = torch.optim.AdamW(trainable, lr=cfg["lr"])
+
         self.model.train()
-        optim = torch.optim.AdamW(trainable, lr=1e-4)
-        total_loss = 0.0
-        for i, text in enumerate(texts):
-            enc = self.tokenizer(text, return_tensors="pt", truncation=True, max_length=64).to(DEVICE)
-            labels = enc["input_ids"].clone()
-            assist_tok = self.tokenizer("<|im_start|>assistant", add_special_tokens=False)["input_ids"][0]
-            assist_idx = (labels[0] == assist_tok).nonzero()
-            if assist_idx.numel() > 0:
-                labels[0, :assist_idx[0, 0]] = -100
+        val_before = self._lora_loss(val_items) if val_items else None
+        snapshot = {
+            k: v.detach().clone()
+            for k, v in self.model.state_dict().items() if "lora" in k
+        }
+
+        self._lora_optimizer.zero_grad()
+        steps = 0
+        for ep in batch:
+            ex = self._lora_example(ep)
+            if not ex:
+                continue
+            enc, labels = self._lora_encode(ex)
             out = self.model(**enc, labels=labels, use_cache=False)
             loss = out.loss
-            if not torch.isnan(loss):
-                example_reward = max(-0.5, min(1.0, candidates[i].get("reward", 0)))
-                weight = example_reward + 1.0
-                (loss * weight).backward()
-                optim.step()
-                optim.zero_grad()
-                total_loss += loss.item()
+            if loss is None or torch.isnan(loss):
+                continue
+            reward = max(-1.0, min(1.0, float(ep.get("reward", 0.0) or 0.0)))
+            weight = 0.5 + 0.5 * (reward + 1.0)  # [0.5, 1.5]; negatives included
+            (loss * weight / max(len(batch), 1)).backward()
+            steps += 1
+
+        if steps:
+            # Anti-drift anchor: keep the adapter small.
+            anchor = torch.zeros((), device=next(self.model.parameters()).device)
+            if cfg["anchor_weight"] > 0:
+                for name, p in self.model.named_parameters():
+                    if "lora_B" in name and p.requires_grad:
+                        anchor = anchor + p.pow(2).sum()
+                (cfg["anchor_weight"] * anchor).backward()
+            torch.nn.utils.clip_grad_norm_(trainable, 1.0)
+            self._lora_optimizer.step()
+
         self.model.eval()
-        if total_loss > 0:
+        if not steps:
+            return
+
+        # Eval gate: reject updates that materially worsen held-out loss.
+        val_after = self._lora_loss(val_items) if val_items else None
+        tolerance = 0.02
+        if (val_before is not None and val_after is not None
+                and val_after > val_before * (1.0 + tolerance) + 1e-4):
+            self.model.load_state_dict(snapshot, strict=False)
+            logger.info("LoRA update rejected: val loss %.4f -> %.4f", val_before, val_after)
+            return
+
+        if val_after is not None and val_after < self._lora_best_val:
+            self._lora_best_val = val_after
             self._save_adapter()
+        elif val_after is None and steps:
+            self._save_adapter()
+        logger.debug("LoRA step: %d examples, val %s -> %s",
+                     steps, val_before, val_after)
+
+    def _ingest_multimodal(self, image=None, audio=None):
+        """Route raw image/audio through the encoders into working memory.
+
+        Chat stays text-first: multimodal observations are added as sensory
+        context next to the user's message, so the LM prompt can use them
+        without changing the text protocol.
+        """
+        results = {}
+        if image is not None:
+            results["vision"] = self.process_image(image)
+        if audio is not None:
+            if isinstance(audio, (str, bytes, bytearray)):
+                results["audio"] = self.process_audio(path=audio)
+            else:
+                results["audio"] = self.process_audio(samples=audio)
+        for modality, result in results.items():
+            if not isinstance(result, dict) or result.get("error"):
+                detail = result.get("error") if isinstance(result, dict) else "unavailable"
+                self.working_memory.add("user", f"[{modality}] unavailable: {detail}")
+                continue
+            latent = result.get("latent_z") or []
+            preview = ", ".join(f"{v:+.2f}" for v in latent[:4])
+            self.working_memory.add("user", f"[{modality}] latent [{preview}]")
+        return results
+
+    def process_image(self, source):
+        """Ingest a raw image (path, bytes or PIL image) as a vision input."""
+        from .perception import image_to_features
+        return self.process_visual_data(image_to_features(source))
+
+    def process_audio(self, samples=None, path=None, sample_rate=16000):
+        """Ingest raw audio (waveform samples or a WAV path) as an audio input."""
+        from .perception import audio_to_features, read_wav
+        if path is not None:
+            samples, sample_rate = read_wav(path)
+        if samples is None:
+            return {"error": "provide samples or path"}
+        return self.process_audio_data(audio_to_features(samples, sample_rate))
 
     def process_visual_data(self, data, modality="vision"):
         """Process visual input through VisionEncoder and store latent.
@@ -828,6 +1190,9 @@ class CognitiveAgent:
                             param.copy_(state[name])
             except Exception as e:
                 logger.warning("Failed to load adapter for %s: %s", user, e)
+        elif self._zero_backend:
+            # No saved adapter for this user: start from the pristine model.
+            zero_lora(self.model)
         self._current_adapter = user
         self._save_cognitive_state()
 
@@ -907,8 +1272,10 @@ class CognitiveAgent:
             reply = self.language._api_generate(messages, temperature=temperature,
                                                 max_tokens=max_tokens)
             if reply:
+                self._teacher_source = "api"
                 return reply.strip()
         if self.model is None or self.tokenizer is None:
+            self._teacher_source = "none"
             return ""
         text = self.tokenizer.apply_chat_template(
             messages, tokenize=False, add_generation_prompt=True
@@ -916,6 +1283,7 @@ class CognitiveAgent:
         inputs = self.tokenizer(text, return_tensors="pt").to(DEVICE)
         with torch.no_grad():
             out = self.model.generate(**inputs, **gen_kwargs)
+        self._teacher_source = "local"
         return self.tokenizer.decode(out[0], skip_special_tokens=True).strip()
 
     def load_model(self, model_id):

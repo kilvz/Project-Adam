@@ -1,3 +1,4 @@
+import re
 import threading
 import torch
 import torch.nn as nn
@@ -7,6 +8,8 @@ import torch.nn.functional as F
 # ── Prospect-theoretic value function (architecture Rev E) ────────────
 # v(x) = x^α for gains, v(x) = -λ·(-x)^α for losses
 # α = 0.88 (diminishing sensitivity), λ = 2.25 (loss aversion)
+# Both are the median estimates of Tversky & Kahneman (1992), not the 1979
+# paper (which has the shape but no fitted parameters).
 
 _ALPHA = 0.88
 _LAMBDA = 2.25
@@ -32,8 +35,10 @@ def prospect_theoretic_value(x, reference_point=0.0):
 def probability_weight(p, gamma=0.65):
     """Probability weighting function: w(p) = p^γ / (p^γ + (1-p)^γ)^{1/γ}.
 
-    Overweights small probabilities and underweights large ones,
-    matching Prospect Theory (Kahneman & Tversky 1979, 1992).
+    Overweights small probabilities and underweights large ones.
+
+    Tversky & Kahneman (1992) estimate γ = 0.61 for gains and δ = 0.69 for
+    losses; 0.65 is a rounded midpoint, not a published point estimate.
     """
     if p <= 0.0:
         return 0.0
@@ -54,6 +59,54 @@ _NEGATIVE_WORDS = {"bad", "wrong", "no", "hate", "terrible", "awful", "stupid",
     "disappointing"}
 _POS_REFS = ["this is wonderful", "I love this", "great", "amazing", "fantastic"]
 _NEG_REFS = ["this is terrible", "I hate this", "bad", "awful", "horrible"]
+
+# ── Explicit feedback detection (delayed outcome signal) ─────────────
+# These phrases signal *evaluation of a previous reply*, not the mood of the
+# current prompt. They are what the agent should learn from: a reward that
+# arrives one turn late and can tell a good answer from a bad one.
+
+_FEEDBACK_POSITIVE = (
+    "thanks", "thank you", "that's right", "thats right", "that is right",
+    "that's correct", "thats correct", "correct", "exactly", "perfect",
+    "good answer", "great answer", "nice answer", "helpful", "makes sense",
+    "well said", "well done", "brilliant", "spot on",
+    "makasih", "terima kasih", "betul", "benar", "bagus", "mantap", "tepat",
+)
+_FEEDBACK_NEGATIVE = (
+    "wrong", "incorrect", "not correct", "that's not", "thats not",
+    "not what i asked", "not what i meant", "doesn't make sense",
+    "does not make sense", "you repeated", "stop repeating", "nonsense",
+    "useless", "bad answer", "irrelevant", "off topic", "didn't answer",
+    "did not answer", "not helpful",
+    "salah", "bukan itu", "ngawur", "tidak benar", "gak nyambung",
+    "tidak nyambung", "keliru", "ulang lagi", "jawaban salah",
+)
+
+
+def _mentions(text, phrase):
+    """Phrase match that respects word boundaries for single words."""
+    if " " in phrase:
+        return phrase in text
+    return re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", text) is not None
+
+
+def detect_feedback(text):
+    """Detect explicit feedback about a *previous* reply in `text`.
+
+    Returns:
+        (polarity, strength): polarity is +1 (approval), -1 (correction) or 0
+        (no feedback); strength in [0, 1].
+    """
+    if not text:
+        return 0, 0.0
+    t = " " + " ".join(str(text).lower().split()) + " "
+    pos = sum(1 for phrase in _FEEDBACK_POSITIVE if _mentions(t, phrase))
+    neg = sum(1 for phrase in _FEEDBACK_NEGATIVE if _mentions(t, phrase))
+    if pos == neg:
+        return 0, 0.0
+    polarity = 1 if pos > neg else -1
+    strength = min(1.0, 0.5 + 0.25 * abs(pos - neg))
+    return polarity, strength
 
 
 class ValueNetwork(nn.Module):
@@ -86,7 +139,7 @@ class ActorNetwork(nn.Module):
 
 
 class TDCore:
-    def __init__(self, n_features=6, gamma=0.95, lmbda=0.8, lr=1e-3, actor_lr=1e-4):
+    def __init__(self, n_features=6, gamma=0.95, lmbda=0.8, lr=5e-2, actor_lr=1e-4):
         self.value_net = ValueNetwork(n_features)
         self.actor_net = ActorNetwork(n_features)
         self.gamma = gamma
@@ -109,7 +162,8 @@ class TDCore:
             logits = self.actor_net(t).squeeze(0)
             return F.softmax(logits, dim=-1).numpy()
 
-    def update(self, reward, next_features, action_idx=None, reference_point=0.0):
+    def update(self, reward, next_features, action_idx=None, reference_point=0.0,
+               probability=None):
         f_now = torch.as_tensor(next_features, dtype=torch.float32).unsqueeze(0)
 
         with self._lock:
@@ -141,7 +195,10 @@ class TDCore:
             for i, g in enumerate(grad_v):
                 self.eligibility[i] = self.gamma * self.lmbda * self.eligibility[i] + g.detach()
 
-            delta = td_error.detach()
+            # Probability weighting (architecture §4a): w(p) scales the update,
+            # so low-confidence outcomes move the value function less.
+            w_p = probability_weight(probability) if probability is not None else 1.0
+            delta = (w_p * td_error).detach()
             with torch.no_grad():
                 for i, p in enumerate(self.value_net.parameters()):
                     if i in self.eligibility:
@@ -162,7 +219,92 @@ class TDCore:
             return rpe
 
     @staticmethod
+    def compute_outcome_reward(user_input, reply, prev_reply=None, embedder=None,
+                               repeat_ok=False):
+        """Score the *outcome* of a reply (post-hoc), not the prompt's wording.
+
+        The architecture's learning equations assume ``R`` is the result of the
+        action the agent took. ``compute_reward`` only reads the user's message,
+        so on its own it cannot separate a good reply from a bad one. This
+        function closes that gap with signals that depend on the reply:
+
+          * relevance        — does the reply engage with the input?
+          * echo penalty     — parroting the prompt is not an answer
+          * repetition       — repeating the previous reply is not progress
+          * informativeness  — degenerate or empty replies score low
+          * length sanity    — one-word non-answers / runaway dumps score low
+
+        It is still a proxy (there is no human label), but every term is
+        something the policy can actually control. Explicit user feedback is a
+        stronger delayed signal and is applied separately by the agent.
+        """
+        if reply is None or not isinstance(reply, str):
+            # No gradeable text (e.g. a backend that returned a non-string):
+            # stay neutral instead of scoring a repr.
+            return 0.0
+        if not reply.strip():
+            return -0.5
+        reply = str(reply).strip()
+        r_words = re.findall(r"\w+", reply.lower())
+        u_words = re.findall(r"\w+", (user_input or "").lower())
+        if not r_words:
+            return -0.4
+
+        r_set = set(r_words)
+        u_set = set(u_words)
+        score = 0.1
+
+        # Echo: most of the reply is copied from the prompt.
+        echo = len(r_set & u_set) / max(len(r_set), 1)
+        if echo >= 0.8 and len(r_words) > 6:
+            score -= 0.6
+
+        # Repetition of the immediately preceding reply is penalised only when
+        # the user asked something new; repeating the same answer to the same
+        # question is correct behaviour, not degeneration.
+        if prev_reply and not repeat_ok:
+            p_set = set(re.findall(r"\w+", str(prev_reply).lower()))
+            if p_set and len(r_words) > 4:
+                reprise = len(r_set & p_set) / max(len(r_set), 1)
+                if reprise >= 0.85:
+                    score -= 0.5
+
+        # Relevance (embedding similarity when available, lexical fallback).
+        relevance = 0.0
+        if embedder is not None and u_words and r_words:
+            try:
+                a = embedder.encode(user_input, convert_to_numpy=True)
+                b = embedder.encode(reply, convert_to_numpy=True)
+                denom = float((a @ a) ** 0.5) * float((b @ b) ** 0.5)
+                if denom > 0:
+                    cos = float(a @ b) / denom
+                    relevance = max(0.0, min(1.0, (cos - 0.15) / 0.55))
+            except Exception:
+                relevance = 0.0
+        if relevance == 0.0 and u_words:
+            relevance = min(1.0, 2.0 * len(r_set & u_set) / max(len(u_set), 1))
+
+        # Informativeness: unique-token ratio.
+        info = len(r_set) / max(len(r_words), 1)
+        score += 0.55 * relevance + 0.25 * min(1.0, info / 0.7)
+
+        # Length sanity.
+        n_chars = len(reply)
+        if n_chars < 10:
+            score -= 0.35
+        elif n_chars > 4000:
+            score -= 0.15
+
+        return max(-1.0, min(1.0, score))
+
+    @staticmethod
     def compute_reward(user_input, user_profile=None, embedder=None):
+        """Engagement prior read from the prompt.
+
+        Retained for backward compatibility and used as a small prior. It is
+        *not* the outcome signal: prefer ``compute_outcome_reward`` (or explicit
+        feedback) whenever the reply is available.
+        """
         words = user_input.lower().split()
         if not words:
             return 0.0

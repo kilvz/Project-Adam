@@ -129,7 +129,8 @@ def adam_get_status() -> dict:
 
 
 @mcp.tool(description="Submit visual feature data for VisionEncoder processing. Stores latent representation in profile and working memory.")
-def adam_process_vision(features: list, description: str = "") -> dict:
+def adam_process_vision(features: list | None = None, description: str = "",
+                         path: str = "") -> dict:
     """Process visual feature vector through Adam's VisionEncoder.
 
     Architecture path: agent.process_visual_data() → VisionEncoder.train_step()
@@ -138,21 +139,27 @@ def adam_process_vision(features: list, description: str = "") -> dict:
     Args:
         features: 2048-element float list (pre-extracted visual features).
         description: Optional text label for this visual input.
+        path: Optional image path; when set, features are ignored and the raw
+            image is converted (64x32 grayscale) before encoding.
 
     Returns:
         Dict with latent_z (first 5 dims), loss, sparsity, complexity.
     """
     agent = _get_agent()
     import numpy as np
-    data = np.array(features, dtype=np.float32)
-    result = agent.process_visual_data(data)
+    if path:
+        result = agent.process_image(path)
+    else:
+        data = np.array(features or [], dtype=np.float32)
+        result = agent.process_visual_data(data)
     if description:
         agent.working_memory.add("user", f"[vision-input] {description}")
     return result
 
 
 @mcp.tool(description="Submit audio feature data for AudioEncoder processing. Stores latent representation in profile and working memory.")
-def adam_process_audio(features: list, description: str = "") -> dict:
+def adam_process_audio(features: list | None = None, description: str = "",
+                        path: str = "") -> dict:
     """Process audio feature vector through Adam's AudioEncoder.
 
     Architecture path: agent.process_audio_data() → AudioEncoder.train_step()
@@ -161,14 +168,19 @@ def adam_process_audio(features: list, description: str = "") -> dict:
     Args:
         features: 1024-element float list (pre-extracted audio features).
         description: Optional text label for this audio input.
+        path: Optional PCM WAV path; when set, features are ignored and the
+            waveform is converted (32 frames x 32 bands) before encoding.
 
     Returns:
         Dict with latent_z (first 5 dims), loss, sparsity, complexity.
     """
     agent = _get_agent()
     import numpy as np
-    data = np.array(features, dtype=np.float32)
-    result = agent.process_audio_data(data)
+    if path:
+        result = agent.process_audio(path=path)
+    else:
+        data = np.array(features or [], dtype=np.float32)
+        result = agent.process_audio_data(data)
     if description:
         agent.working_memory.add("user", f"[audio-input] {description}")
     return result

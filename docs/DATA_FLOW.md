@@ -20,7 +20,7 @@
          │
          ├──> CLI mode:  run_cli(agent) ──> agent.chat(input)
          ├──> Web mode:  run_web_ui(agent) ──> agent.chat(input)
-         ├──> MCP mode:  run_stdio() ──> mcp_server.py: 13 FastMCP tools
+         ├──> MCP mode:  run_stdio() ──> mcp_server.py: 17 FastMCP tools
          │                                  ├──> agent.chat()
          │                                  ├──> agent.toggle_self_play()
          │                                  ├──> agent.switch_persona()
@@ -364,7 +364,7 @@ agent.chat(user_input)
                • metacog-gated        • independent caches
                • daemon thread        • search/knowledge
 
-[MCP Server: 13 FastMCP tools] ──> all route through CognitiveAgent methods
+[MCP Server: 17 FastMCP tools] ──> all route through CognitiveAgent methods
 ```
 
 ## Data Store Summary

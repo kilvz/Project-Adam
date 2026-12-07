@@ -67,6 +67,7 @@ class TestChat:
         with TestClient(app) as client:
             resp = client.post("/chat", json={"message": "hi", "user_id": "Alice"})
         assert resp.status_code == 200
+        mock_agent.chat.assert_called_once_with("hi", user_id="Alice")
         data = resp.json()
         assert data["reply"] == "Hello from Adam."
 
@@ -271,3 +272,21 @@ class TestV1OpenAICompatible:
         assert data["object"] == "chat.completion"
         assert data["choices"][0]["message"]["role"] == "assistant"
         assert data["choices"][0]["message"]["content"] == "Hello from Adam."
+
+
+class TestChatSenses:
+    def test_chat_accepts_base64_image(self, mock_agent):
+        import base64
+        payload = base64.b64encode(b"fake-image-bytes").decode()
+        with TestClient(app) as client:
+            resp = client.post("/chat", json={"message": "what is this?", "image_base64": payload})
+        assert resp.status_code == 200
+        mock_agent.chat.assert_called_once_with("what is this?", image=b"fake-image-bytes")
+
+    def test_chat_accepts_base64_audio(self, mock_agent):
+        import base64
+        payload = base64.b64encode(b"RIFFfakewav").decode()
+        with TestClient(app) as client:
+            resp = client.post("/chat", json={"message": "listen", "audio_base64": payload})
+        assert resp.status_code == 200
+        mock_agent.chat.assert_called_once_with("listen", audio=b"RIFFfakewav")

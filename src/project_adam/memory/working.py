@@ -197,13 +197,16 @@ class WorkingMemory:
     def add(self, role, content, coords=None, bind_to=None):
         now = time.time()
         relevance = self._compute_relevance(content)
-        # PFC gate (Rev J)
-        if self.pfc_gate_fn is not None:
+        # PFC gate (Rev J) applies to sensory input, not to the agent's own
+        # output: a reply that was just generated is, by definition, the
+        # current state of the conversation.
+        gated = role not in ("adam", "assistant")
+        if self.pfc_gate_fn is not None and gated:
             admit_prob = self.pfc_gate_fn(relevance)
             if torch.rand(1).item() >= admit_prob and self._episodic is not None:
                 self._episodic.add(f"[wm-gate] {role}: {content[:200]}", reward=0.1)
                 return
-        elif relevance < self.relevance_threshold and self._episodic is not None:
+        elif gated and relevance < self.relevance_threshold and self._episodic is not None:
             self._episodic.add(f"[wm-gate] {role}: {content[:200]}", reward=0.1)
             return
         n_tokens = len(content.split())

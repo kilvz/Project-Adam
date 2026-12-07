@@ -148,22 +148,34 @@ def test_chat_extracts_facts(mock_peft, mock_streamer_cls, mock_st, mock_at, moc
     mock_peft.return_value = mock_model
 
     import numpy as np
+
+    # Orthogonal, deterministic embeddings: category words map to fixed basis
+    # vectors, everything else gets its own unique basis vector. This keeps the
+    # test independent of Python's per-process hash seed (the previous version
+    # used it, so two facts occasionally landed close enough to merge).
+    _DIM = 64
+    def _onehot(idx):
+        v = np.zeros(_DIM, dtype=np.float32)
+        v[idx % _DIM] = 1.0
+        return v
+
     _CATEGORY_BASES = {
-        "name": np.array([1.0, 0.0, 0.0, 0.0, 0.0]),
-        "location": np.array([0.0, 1.0, 0.0, 0.0, 0.0]),
-        "age": np.array([0.0, 0.0, 1.0, 0.0, 0.0]),
-        "likes": np.array([0.0, 0.0, 0.0, 1.0, 0.0]),
-        "dislikes": np.array([0.0, 0.0, 0.0, 0.0, 1.0]),
+        "name": _onehot(0),
+        "location": _onehot(1),
+        "age": _onehot(2),
+        "likes": _onehot(3),
+        "dislikes": _onehot(4),
     }
+    _unknown = {}
+
     def _encode_side(text, **kw):
         lower = text.lower()
         for cat, base in _CATEGORY_BASES.items():
             if cat in lower:
                 return base
-        h = hash(str(text)) & 0xFFFF
-        rng = np.random.RandomState(h)
-        v = rng.randn(5)
-        return v / np.linalg.norm(v)
+        if lower not in _unknown:
+            _unknown[lower] = _onehot(8 + len(_unknown))
+        return _unknown[lower]
     mock_emb_model = MagicMock()
     mock_emb_model.encode.side_effect = _encode_side
     mock_st.return_value = mock_emb_model

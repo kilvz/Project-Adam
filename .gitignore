@@ -29,5 +29,6 @@ unused/
 venv/
 .vscode/
 config.yaml
+!plugins/adam_research/config.yaml
 .external/
 IMPLEMENTATION_AUDIT.md

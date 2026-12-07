@@ -5,10 +5,29 @@
 [![CI](https://github.com/kilvz/Project-Adam/actions/workflows/ci.yml/badge.svg)](https://github.com/kilvz/Project-Adam/actions/workflows/ci.yml)
 ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)
-![Tests](https://img.shields.io/badge/tests-374%20passing-brightgreen)
-![Version](https://img.shields.io/badge/version-1.8.0-blue)
+![Tests](https://img.shields.io/badge/tests-727%20passing-brightgreen)
+![Version](https://img.shields.io/badge/version-1.9.0-blue)
 
-> **Status: Fully implemented.** All 22 COGNET components exist in 28 source files inside `src/project_adam/`, verified against `architecture.md` (564 lines) by 57 architecture compliance tests. 374 tests total. No stubs, no planned sections — the code is the architecture.
+  > **Status: Fully implemented.** All 22 COGNET components exist in 35 source files inside `src/project_adam/`, verified against `architecture.md` by 57 architecture compliance tests and a behavioral conformance suite. 727 tests total. `architecture.md` ends with an explicit **Known deviations** list — read it before trusting any single claim.
+
+### What's new in 1.9.0
+
+- **Outcome-based reward** — `R` is now scored from the reply (relevance, echo, repetition, informativeness) instead of the user's wording, and explicit feedback is credited to the previous reply one turn later.
+- **Real online LoRA** — persistent optimizer, replay buffer, 512-token window, anti-drift anchor, and an eval gate that rejects any adapter that worsens held-out loss.
+- **Behavioral conformance tests** — 15 tests that check the architecture's claims (loss aversion, PFC gating, delayed credit assignment, adapter gating, CLS interleaving), not just file presence.
+- **Verified references** — every citation checked against the source; corrected where the spec attributed constants to the wrong paper. See `docs/references.md`.
+- **Self-talk never reaches the prompt** — `build_prompt` filters `[self-talk]` entries, as §7a requires.
+- **Learned grid cells** — scales, phases and a position readout are trained during consolidation instead of being a fixed lattice.
+- **Per-dimension precision** — the encoder now has a heteroscedastic decoder head; the complexity term is the KL bound on I(X;Z).
+- **Individual differences** — each user gets a deterministic latent partition (per-dimension gain + assimilation threshold), so two users cluster the same experience differently.
+- **Raw senses** — `perception.py` turns images (64×32) and WAV audio (32×32 bands) into encoder features; MCP vision/audio tools accept paths.
+- **Research plugin** — detached package (`plugins/adam_research`): heartbeat, time awareness, and guarded web research using OpenCode free models (2-source rule, quotes-only summaries).
+- **Behavioral harness** — `scripts/behavioral_eval.py` measures loss aversion, PFC gating, calibration, partition divergence and CLS mixing; `scripts/forgetting_eval.py` runs a two-task retention check (8/8 facts survive learning a second task).
+- **EFE corrected and wired** — expected free energy now subtracts information gain (`-pragmatic - KL`, Friston et al. 2015); the outcome predictor trains online/offline behind a held-out NLL gate.
+- **STDP actually runs** — wired into DiffMemory training with an asymmetric temporal window (was defined but never called, and had a weight-orientation bug).
+- **Sensory API** — `POST /chat` accepts base64 `image_base64` / `audio_base64`; `chat(..., image=, audio=)` routes them into working memory.
+- **Self-play quality gate** — rejects short/echo/duplicate pairs and gives local (non-API) teacher pairs lower reward.
+- **Human-evaluation kit** — `scripts/human_eval/` (blind scenarios, collection, scoring with Krippendorff's alpha).
 
 Built on Qwen2.5 (0.5B/1.5B/3B) with LoRA fine-tuning, running on consumer GPUs with 4GB+ VRAM. Optionally uses a remote API endpoint for generation while continuing to train via online distillation.
 
@@ -37,7 +56,7 @@ Built on Qwen2.5 (0.5B/1.5B/3B) with LoRA fine-tuning, running on consumer GPUs 
 | 17 | **SomaticMarker** | `somatic.py` | 3-layer MLP (16→8→1), Damasio somatic marker hypothesis, online post-RPE update, graded bias |
 | 18 | **PersonaManager** | `persona_manager.py` | List/load/switch/generate personas, multi-draft synthesis via teacher API |
 | 19 | **Persona** | `persona.py` | Markdown identity with heading parser, behavioral rules, 5-level size guard |
-| 20 | **MCP Server** | `mcp_server.py` | 13 FastMCP tools over stdio or SSE, all write tools route through canonical agent methods |
+| 20 | **MCP Server** | `mcp_server.py` | 17 FastMCP tools over stdio or SSE, all write tools route through canonical agent methods |
 | 21 | **UserProfileManager** | `profiles.py` | Per-user state, somatic_state tracking, LoRA adapter management, reward history |
 | 22 | **AgentOrchestrator** | `agent.py` | `CognitiveAgent` class — instantiates all 22 components, orchestrates chat loop, self-play, consolidation |
 
@@ -45,12 +64,12 @@ Built on Qwen2.5 (0.5B/1.5B/3B) with LoRA fine-tuning, running on consumer GPUs 
 
 - **Per-user adaptation** — User detection, profiles, per-user LoRA adapters at `agent_memory/adapters/{user}/`
 - **Dual-backend generation** — Local Qwen (auto-detected hardware tier) or remote API (OpenAI-compatible)
-- **Online distillation** — Remote API responses train the local LoRA model, no separate pipeline needed
+- **Online distillation** — when a local model is also loaded, API replies become LoRA training targets; API-only mode logs that weight updates are skipped
 - **Hardware auto-detection** — Low tier (≤4GB Pascal) → API mode; Mid (8GB+ Volta) / High (24GB+ Ampere) → local mode
 - **Self-play learning** — Autonomous background daemon thread generates (query, teacher_response) pairs from knowledge gaps
 - **Idle consolidation** — Background thread runs 8-step cycle every 300s during conversation inactivity
 - **Persona generation** — Create new personas via teacher API with multi-draft synthesis, auto-condensed to model tier
-- **13 MCP tools** — Query knowledge, teach, consolidate, switch personas, control self-play via stdio or SSE
+- **17 MCP tools** — Query knowledge, teach, consolidate, switch personas, control self-play via stdio or SSE
 - **Persistent daemon mode** — `--daemon` runs API + background self-play/consolidation 24/7
 - **Somatic markers** — Damasio-style gut-feel bias that modulates fast/slow decision paths based on learned emotional associations
 - **DiffMemory** — Compresses episodic patterns into differentiable MLP weights during consolidation, with Hebbian plasticity + STDP
@@ -114,7 +133,7 @@ backend:
 
 ## Architecture
 
-See [COGNET Architecture](architecture.md) for the full 564-line specification (10 principles, 22 components).
+See [COGNET Architecture](architecture.md) for the full specification (10 principles, 22 components, and a Known-deviations list).
 
 ```
 AgentOrchestrator ─┬─ SensoryEncoders (stacked β-VAE: text/vision/audio, precision-weighted)
@@ -136,7 +155,7 @@ AgentOrchestrator ─┬─ SensoryEncoders (stacked β-VAE: text/vision/audio, 
                     ├─ SelfPlayLearner (daemon, 4 strategies, spaced repetition)
                     ├─ PersonaManager (list/load/switch/generate)
                     ├─ Persona (Markdown identity, behavioral rules)
-                    ├─ MCP Server (13 tools, stdio + SSE)
+                    ├─ MCP Server (17 tools, stdio + SSE)
                      └─ UserProfileManager (per-user state, LoRA adapters)
 ```
 
@@ -230,7 +249,7 @@ PYTHONPATH=src python3 -m pytest tests/test_diffmemory.py -v
 PYTHONPATH=src python3 -m pytest tests/test_architecture.py -v
 ```
 
-**374 tests** across 32 test files covering all 22 components:
+.. .; the 8 integration tests need an exclusive GPU):
 - Encoder (β-VAE forward, loss, sparsity, hardware tier, precision-weighting)
 - Memory (working, episodic, semantic, procedural, spatial, diffmemory)
 - RL core (TD update, actor policy, eligibility traces, Prospect theory)
@@ -242,21 +261,26 @@ PYTHONPATH=src python3 -m pytest tests/test_architecture.py -v
 - Web search (DDGS, Wikipedia, cache, independent methods)
 - Profiles, persona, persona management, API endpoints
 - Self-play (metacog gate, RPE path, episodic path, no training calls)
-- MCP server (13 tools registered, canonical methods only)
+- MCP server (17 tools registered, canonical methods only)
 - Somatic marker (online post-RPE update, prediction, profile state)
 - World model (Bayesian conjugate, causal graph, transition simulation)
 - **Architecture compliance (57 tests)** — verifies all 10 principles, 22 components against `architecture.md`
 - Dataflow audit — validates RPE broadcast targets, PFC gate circular dependency break, consolidation order
+- **Behavioral conformance (15 tests)** — checks the claims hold: delayed credit assignment, outcome-vs-prompt reward, 2.25× loss aversion, PFC gate control, adapter eval gate, CLS interleaving, somatic bias in the instruction
 
 ## Documentation
 
 | File | Contents |
 |------|----------|
-| `architecture.md` | COGNET theoretical architecture (564 lines, 10 principles, 22 components) |
+| `architecture.md` | COGNET theoretical architecture (10 principles, 22 components, known deviations) |
 | `docs/setup.md` | Installation, requirements, CUDA setup, config, logging |
 | `docs/usage.md` | CLI, Web UI, Voice mode walkthrough |
 | `docs/api.md` | REST API endpoints + usage examples |
 | `docs/training.md` | LoRA adaptation, RPE, online distillation |
+| `docs/references.md` | Every citation verified; which paper actually contains α=0.88, λ=2.25, γ, EFE, FOK/TOT |
+| `docs/research-plugin.md` | Detached research plugin: heartbeat, time, guarded web research |
+| `docs/ALIGNMENT_REPORT.md` | Spec↔code↔docs↔literature audit: what is aligned, what is measured, what is not |
+| `docs/WIRING_AUDIT.md` | Component→consumer wiring, dead links found and fixed, journal fidelity of each link |
 | `docs/memory.md` | All 6 memory systems in detail |
 | `docs/faq.md` | Troubleshooting and common questions |
 | `docs/implementation-flowchart.md` | Mermaid flowchart of component implementation order |

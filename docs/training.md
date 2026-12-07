@@ -22,17 +22,42 @@ LoraConfig(
 
 ### When Training Happens
 
-Every **10 interactions**, `_lora_train_step()` samples 5 reward-sorted episodes:
-- Episodes sorted by reward descending
-- Negative-reward episodes are skipped
-- Gradient weight: `max(0.1, min(2.0, reward + 1.0)) * rpe_scale`
+Every **10 interactions** (configurable), `_lora_train_step()` runs one
+adaptation step on this user's own episodes:
+
+| Knob | Default | Effect |
+|---|---|---|
+| `every_n_interactions` | 10 | how often a step runs |
+| `lr` | 5e-5 | adapter learning rate |
+| `max_length` | 512 | token window (was 64) |
+| `batch_size` | 4 | examples per step |
+| `replay_size` | 256 | bounded replay buffer |
+| `val_size` | 16 | held-out examples for the gate |
+| `anchor_weight` | 1e-3 | L2 pull on `lora_B` (anti-drift) |
+| `improvement_threshold` | 0.0 | tolerance before the gate rejects |
+
+Per step:
+
+1. **Mix on-policy and replay examples** — half from the last few turns, half
+   sampled from the replay buffer, so the adapter does not collapse onto the
+   most recent conversation.
+2. **Weight by outcome** — `0.5 + 0.5·(reward+1)`, i.e. [0.5, 1.5]. Negative
+   outcomes are down-weighted, not skipped.
+3. **Anchor** — `||lora_B||²` keeps the adapter small.
+4. **Eval gate** — measure held-out loss before and after. If it gets worse by
+   more than 2%, restore the previous adapter and do not save. Otherwise save
+   only when the held-out loss is a new best.
+
+The adapter is per-user (`agent_memory/adapters/{user}/`) and reset to identity
+when switching to a user with no saved adapter.
 
 ### Online Distillation
 
-When using `backend.mode: api`, the remote API generates replies that the local model trains on:
-- API responses are stored in episodic memory with `backend: "api"` field
-- LoRA training runs on ALL high-reward episodes regardless of backend
-- Over time, the local model internalizes patterns from the remote API
+If **both** a local model and `backend.mode: api` are configured, replies from
+the remote API are stored as episodes and the adapter trains on them — the local
+model distils the teacher. If only the API is available (`self.model is None`),
+weight updates are impossible; the agent logs this once and continues learning
+in memory/policies only.
 
 ## RL Core (TD(λ))
 
@@ -78,10 +103,23 @@ Higher Q → lower temperature → more deterministic responses.
 
 ## Reward Signal
 
-Reward is computed from user input via `TDCore.compute_reward()`:
+Reward is assembled from the reply's outcome plus a small engagement prior.
+The prior is `TDCore.compute_reward()`:
 - Positive/negative word counting (sentiment lexicon)
 - Optional embedding-based NLU refinement (cosine similarity to reference phrases)
-- `reward = sentiment * 0.6 + engagement * 0.3`
+- `prior = sentiment * 0.6 + engagement * 0.3`
+
+and the reward actually learned from is:
+
+```
+reward = 0.7 * outcome(reply) + 0.3 * prior
+outcome = relevance - echo - repetition + informativeness (length-sane)
+```
+
+`outcome` is `TDCore.compute_outcome_reward()`: it only looks at the reply, so a
+praise-filled prompt cannot by itself make a bad answer look good. Explicit
+feedback ("that's wrong", "salah", "thanks") is detected on the *next* turn and
+credited to the previous reply with 75% weight (`_apply_delayed_feedback`).
 - Reward range: [-1.0, 1.0]
 
 ## Consolidation Cycle

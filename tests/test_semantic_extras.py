@@ -143,12 +143,14 @@ class TestSemanticConsolidate:
 
     def test_consolidate_keeps_high_count(self):
         sm = SemanticMemory()
+        sm.embedder = None
         aid = sm.add("test", "First observation")
-        bid = sm.add("test", "Second observation")
-        # merged into same schema due to similarity without embedder
+        # Consolidation prunes schemas that were observed only once; this one
+        # was observed twice and must survive.
+        sm.schemas[aid]["facts"] = ["First observation", "Second observation"]
+        sm.schemas[aid]["observed_count"] = 2
         sm.consolidate()
-        # Should still have entries since observed_count >= 2 or enough facts
-        assert len(sm.schemas) >= 1
+        assert aid in sm.schemas
 
 
 class TestSemanticTraverse:

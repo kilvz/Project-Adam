@@ -38,7 +38,7 @@ The model remembers through five long-term memory systems (episodic, semantic, p
 Users can inspect and steer behavior at every level:
 - **Persona system** — identity overlay with behavioral rules, 5 size tiers (tiny:4KB → xlarge:64KB)
 - **UserProfileManager** — per-user state, somatic marker vectors, LoRA adapters, rule weights
-- **MCP server** — 15 tools for external AI integration (query knowledge, teach facts, process vision/audio, consolidate, run self-play, switch persona, etc.)
+- **MCP server** — 17 tools for external AI integration (query knowledge, teach facts, process vision/audio, consolidate, run self-play, switch persona, etc.)
 - **REST API** (port 8765) and **Gradio UI** for interactive inspection
 
 ---
@@ -190,21 +190,21 @@ Every cognitive mechanism in COGNET maps to a specific human behavioral phenomen
 
 | Human Behavior | Neural Mechanism | Paper | AI Implementation | Behavioral Effect |
 |---------------|-----------------|-------|-------------------|-------------------|
-| **Loss aversion** | Asymmetric amygdala/orbitofrontal response to losses vs gains | Kahneman & Tversky 1979 | Rev E: S-shaped value function v(x), λ=2.25 | Agent avoids negative feedback 2.25× more than it seeks positive → cautious, risk-averse |
-| **Gut feelings** | Somatic markers from body-state (insula, VMPFC) bias intuitive decisions | Damasio 1996 | Rev G: SomaticMarker MLP biases fast path via graded sigmoid: α = σ((0.5 - confidence) × 10) — more uncertainty → stronger somatic modulation | Fast decisions carry a "gut feel" — not purely rational Q-values but modulated by body-state proxy |
-| **Self-confidence** | Self-efficacy beliefs from 4 sources (mastery, vicarious, persuasion, arousal) | Bandura 1977 | Rev I: 4-source efficacy → expanded metacog policy (5→9 features) | Agent knows its own competence; low efficacy + moderate confidence → explore (Bandura's "I can try") |
+| **Loss aversion** | Asymmetric amygdala/orbitofrontal response to losses vs gains | Tversky & Kahneman 1992 (shape: Kahneman & Tversky 1979) | Rev E: S-shaped value function v(x), α=0.88, λ=2.25 | Agent avoids negative feedback 2.25× more than it seeks positive → cautious, risk-averse |
+| **Gut feelings** | Somatic markers from body-state (VMPFC) bias intuitive decisions | Damasio 1996; Bechara & Damasio 2005; Craig 2009 | Rev G: SomaticMarker MLP biases fast path via graded sigmoid: α = σ((0.5 - confidence) × 10) — more uncertainty → stronger somatic modulation | Fast decisions carry a "gut feel" — not purely rational Q-values but modulated by body-state proxy |
+| **Self-confidence** | Self-efficacy beliefs from 4 sources (performance accomplishments, vicarious experience, verbal persuasion, physiological states) | Bandura 1977; terminology: Bandura 1997 | Rev I: 4-source efficacy → expanded metacog policy (5→9 features) | Agent knows its own competence; low efficacy + moderate confidence → explore (Bandura's "I can try") |
 | **Cognitive shortcuts** | Bounded-rationality heuristics (anchoring, availability, representativeness) | Tversky & Kahneman 1974 | Rev F: Anchored prior, recency-weighted sampling, prototypicality scoring | Decisions show realistic biases — first impressions anchor, recent events overweighed, prototype matching |
 | **Selective attention** | PFC actively maintains goals and gates sensory information into WM | Miller & Cohen 2001 | Rev J: PFC gate P(update_WM) = sigmoid(conf_prior × relevance - threshold) | Not everything enters awareness — WM admission uses prior-turn confidence, probabilistic |
-| **Curiosity** | Expected information gain (epistemic value) drives exploration | Friston 2010 (active inference) | Rev M: EFE replaces epsilon-greedy — actions chosen for info gain | Agent explores when uncertainty is high AND information gain is expected — not random |
-| **Top-down perception** | Predictive coding: higher cortical areas predict lower-level activity | Friston 2010 | Rev L: Stacked VAEs with precision-weighted top-down predictions | Perception is inference — agent "sees what it expects" unless prediction error surprises it |
+| **Curiosity** | Expected information gain (epistemic value) drives exploration | Friston et al. 2015 (EFE); Friston 2010 (variational free energy) | Rev M: EFE replaces epsilon-greedy — actions chosen for info gain | Agent explores when uncertainty is high AND information gain is expected — not random |
+| **Top-down perception** | Predictive coding: higher cortical areas predict lower-level activity | Friston 2010; Rao & Ballard 1999 | Rev L: Stacked VAEs with precision-weighted top-down predictions | Perception is inference — agent "sees what it expects" unless prediction error surprises it |
 | **Chunking** | Compressing repeated patterns into single WM entries | Miller 1956 | Rev D: n-gram frequency detection → chunked WM items | WM acts like human memory — repeated phrases become single "chunks" increasing effective capacity |
-| **Social loss aversion** | Negative social signals hurt more than positive ones help | Kahneman × unified RL | Rev H: Prospect-theoretic SFL with λ=2.25 on negative social features | Agent remembers criticism more than praise — social learning is loss-averse like individual learning |
-| **Competition of ideas** | Neuronal group selection: variation → selection → reentry | Edelman 1987 | Rev N: Developmental noise → experiential pruning → degenerate ensemble | Multiple solutions coexist; when one fails, degenerate alternatives take over (graceful degradation) |
-| **Knowing when you know** | Metacognitive feelings (FOK, TOT) calibrate confidence | Flavell 1979 | Rev K: metacognitive_accuracy, FOK, TOT detection | Agent can say "I'm not sure" and mean it — calibrated confidence matches actual performance |
-| **Spaced practice** | Retrieval at increasing intervals strengthens long-term memory | Karpicke 2008 | Rev O: Spaced repetition scheduling (1min → 5min → ... → 12hr) | Self-play consolidates knowledge like human study — increasing intervals, graded difficulty |
-| **Spatial reasoning** | Grid cells provide metric space; place cells anchor landmarks | O'Keefe 1971, Moser 2008 | Rev B: GridCellLayer + PlaceCellField + path integration | Spatial memory is metric (distance-bearing), not just symbolic relations |
+| **Social loss aversion** | Negative social signals hurt more than positive ones help | Tversky & Kahneman 1992 × unified RL | Rev H: Prospect-theoretic SFL with λ=2.25 on negative social features | Agent remembers criticism more than praise — social learning is loss-averse like individual learning |
+| **Competition of ideas** | Neuronal group selection: variation → selection → reentry | Edelman 1987; degeneracy: Edelman & Gally 2001 | Rev N: Developmental noise → experiential pruning → degenerate ensemble | Multiple solutions coexist; when one fails, degenerate alternatives take over (graceful degradation) |
+| **Knowing when you know** | Metacognitive feelings (FOK, TOT) calibrate confidence | Flavell 1979 (metacognition); Hart 1965 (FOK); Brown & McNeill 1966 (TOT); Nelson & Narens 1990 (calibration) | Rev K: metacognitive_accuracy, FOK, TOT detection | Agent can say "I'm not sure" and mean it — calibrated confidence matches actual performance |
+| **Spaced practice** | Retrieval at increasing intervals strengthens long-term memory | Karpicke & Roediger 2008 (retrieval); Cepeda et al. 2006 (spacing) | Rev O: Spaced repetition scheduling (1min → 5min → ... → 12hr) | Self-play consolidates knowledge like human study — increasing intervals, graded difficulty |
+| **Spatial reasoning** | Grid cells provide metric space; place cells anchor landmarks | O'Keefe & Dostrovsky 1971; O'Keefe & Nadel 1978; Moser, Kropff & Moser 2008 | Rev B: GridCellLayer + PlaceCellField + path integration | Spatial memory is metric (distance-bearing), not just symbolic relations |
 | **Phonological rehearsal** | Inner voice maintains verbal information in WM | Baddeley 1992 | Rev C: Phonological loop with articulatory rehearsal (periodic refresh) | Agent repeats important verbal info to maintain it — like subvocal rehearsal in humans |
-| **Hebbian learning** | Synaptic weights strengthen when pre- and post-synaptic cells co-activate | Bliss & Lømo 1973, Hebb 1949 | Rev A: Δw = lr·(pre·post - decay·w) + STDP asymmetry | DiffMemory learns correlations naturally — "cells that fire together, wire together" |
+| **Hebbian learning** | Synaptic weights strengthen when pre- and post-synaptic cells co-activate | Bliss & Lømo 1973; Hebb 1949; STDP: Markram et al. 1997; Bi & Poo 1998 | Rev A: Δw = lr·(pre·post - decay·w) + STDP asymmetry | DiffMemory learns correlations naturally — "cells that fire together, wire together" |
 
 ---
 
@@ -312,7 +312,7 @@ Input → Relevance Scoring → ──────┴─────→ ┌─�
 ### 4. Learning Engine
 
 #### 4a. RL Core
-- **TD(λ) learning** with eligibility traces for multi-timescale credit assignment
+- **TD(λ) learning** with eligibility traces for multi-timescale credit assignment (Schultz, Dayan & Montague 1997)
 - Prospect-theoretic value function (Rev E):
   ```
   v(x) = x^α          for gains (x ≥ 0), α = 0.88
@@ -320,6 +320,9 @@ Input → Relevance Scoring → ──────┴─────→ ┌─�
   ```
   Reference point = `profile.avg_sentiment` if available, else 0.0
   Probability weighting: `w(p) = p^γ / (p^γ + (1-p)^γ)^{1/γ}` with γ = 0.65
+  (α, λ and w(p) are from Tversky & Kahneman 1992; that paper estimates
+  γ = 0.61 for gains and δ = 0.69 for losses — 0.65 is a rounded midpoint,
+  not a published point estimate. See `docs/references.md`.)
 - RPE signal broadcast to multiple subsystems: TDCore (eligibility traces), SFL (asymmetric social), encoder (efficient coding), ProceduralMemory (skill update), SelfEfficacy (mastery tracking)
 
 #### 4b. Efficient Coding Objective
@@ -331,7 +334,8 @@ Where `Complexity(z)` is measured as mutual information between input and latent
 #### 4c. Social Feature Learning (SFL) — Prospect-Theoretic
 - Social features `f ∈ {majority_opinion, expert_endorsement, popularity, ...}` encoded alongside non-social features
 - **Asymmetric weighting** (Rev H): negative social signals (disapproval, disagreement) weighted λ = 2.25× more than positive (approval, agreement)
-- Reference-dependent social valuation: `expected_social = avg_sfl_q` from profile, deviations below reference weighted more heavily
+- Reference point: the current `Q(f)` estimate (the same target as the update
+  below); `avg_sfl_q` is the profile-level aggregate kept for reporting
 - Same RL mechanism learns associations between social features and reward:
   ```
   Q(f) ← Q(f) + α · w(p) · v(R - Q(f))
@@ -394,7 +398,7 @@ PFC gating (Rev J): `compute_gate(conf_prior, relevance) → [0,1]` — controls
 - Driven by `instruction` parameter (1-2 sentence behavioral directive) instead of raw confidence/uncertainty/memory/state dumps
 - Prompt budget per model tier: 0.5B=600 tokens, 1.5B=1200, 3B=2500 — system prompt is persona identity (~50%) + instruction (~5%) + compressed context (~20%) + web result (~5%) + safe margin (~20%)
 - Language output *after* generation is treated as evidence for the Bayesian world model (`observe_from_text()`) — but this is a post-hoc observation, not a directive to the LM
-- Enables **self-talk** via `generate_self_talk()` — a separate pathway that bypasses `build_prompt()` and stores self-talk in working memory for subsequent turns; not subject to the instruction contract. Generation is gated by the metacognitive controller (`should_self_talk()`), but the text feeds future LM context rather than directly entering current metacog features
+- Enables **self-talk** via `generate_self_talk()` — a separate pathway that bypasses `build_prompt()`; self-talk is stored in working memory for subsequent turns but is filtered out of the LM prompt window (§7a). Generation is gated by the metacognitive controller (`should_self_talk()`), but the text feeds future LM context rather than directly entering current metacog features
 - Self-talk and chat generation use the same model but different prompt strategies
 
 ### 7. Action Selection (Dual-System + Active Inference + Heuristics + Somatic Bias)
@@ -407,7 +411,7 @@ PFC gating (Rev J): `compute_gate(conf_prior, relevance) → [0,1]` — controls
 **Slow path (deliberate, model-based):**
 - **Active inference** (Rev M): expected free energy for exploration:
   ```
-  G(π) = -Σ Q(o|π)·log P(o) + Σ KL[Q(s|o,π) || Q(s|π)]
+  G(π) = -Σ Q(o|π)·log P(o) - Σ KL[Q(s|o,π) || Q(s|π)]
   ```
   Pragmatic term (prefer high-reward outcomes) + Epistemic term (prefer info-gaining actions)
 - World model simulation + tree search → trajectory scoring → world model consult
@@ -534,7 +538,7 @@ OFFLINE PHASE (consolidation, "sleep"):
 
 ## Implementation
 
-The full implementation lives at `src/project_adam/` — 22 components across 28 source files, 374 tests (incl. 57 architecture compliance tests).
+The full implementation lives at `src/project_adam/` — 22 components across 35 source files, 725 tests (incl. 57 architecture compliance tests, 15 behavioral conformance tests, 17 alignment-gap tests and 1 forgetting test).
 
 ```
  1. SensoryEncoders: Stacked β-VAE (predictive coding hierarchy), precision-weighted prediction
@@ -556,9 +560,70 @@ The full implementation lives at `src/project_adam/` — 22 components across 28
 17. SomaticMarker: 3-layer MLP (16→8→1), body-state bias, stored in UserProfile, persona hooks
 18. PersonaManager: List, load, switch, generate personas
 19. Persona: Markdown-based identity overlay, somatic/efficacy-informed behavioral rules
-20. MCP Server: 15 tools for external AI integration (incl. vision/audio processing stubs)
+20. MCP Server: 17 tools for external AI integration (incl. vision/audio processing stubs)
 21. UserProfileManager: Per-user state, LoRA adapters, rule weights, somatic_state vector
 22. AgentOrchestrator: CognitiveAgent coordinating all 21 subsystems + self-play daemon + LoRA training
 ```
 
 Backend: PyTorch on consumer GPU (4GB+ VRAM minimum, 8GB+ recommended) or remote API fallback.
+
+---
+
+## References
+
+Every citation above was checked against the publisher record and, where the
+text was obtainable, the paper itself. The full bibliography, the exact claim
+each paper supports, and the corrections applied to earlier drafts live in
+[`docs/references.md`](docs/references.md).
+
+---
+
+## Known Deviations From This Document
+
+Maintained deliberately: this is the list a reader should use to tell what is
+faithful from what is nominal.
+
+**Closed after the alignment audit (2026-12-07):**
+
+1. ~~Grid cells are analytic, not learned.~~ `GridCellLayer` is now an
+   `nn.Module` with learnable log-scales, phases and a position readout trained
+   during `SpatialMemory.consolidate()`.
+2. ~~Precision weighting is a scalar.~~ The encoder has a heteroscedastic
+   decoder head; reconstruction error is per-dimension Gaussian NLL, and the
+   Level-1 prediction error is weighted per dimension by the top-down precision.
+3. ~~Rate-distortion is a proxy.~~ `estimate_mutual_information()` returns the
+   KL bound `E[KL(q(z|x)||p(z))]`; the objective is
+   `L_recon + β·I_bound + λ|z| + L_task`.
+4. ~~Vision/audio have no sensor pipeline.~~ `perception.py` converts images
+   (64×32 grayscale → 2048) and PCM WAV (32 frames × 32 bands → 1024); the MCP
+   vision/audio tools accept a path as well as pre-extracted features.
+5. ~~Individual differences (property 10) have no mechanism.~~ Each user gets a
+   deterministic latent partition (`partition.py`): a per-dimension gain plus a
+   shift of the schema-assimilation threshold, derived from a SHA-256 of the
+   user name.
+
+**Still open:**
+
+6. **Human validation.** `scripts/human_eval/` provides a blind protocol,
+   scenarios and a scorer. It has not been run with independent raters, so no
+   human-likeness claim is made.
+7. **150M training.** `adam-zero/scripts/fetch_fineweb.py` streams the corpus
+   and `scaling.md` gives the timings; the run itself (~5.3 days) has not been
+   performed.
+8. **Reward is a proxy.** Reply-scored plus delayed feedback, but not a human
+   label.
+9. **Remaining approximations.** The EFE outcome predictor is amortized (the
+   spec explicitly prefers this to rollouts); STDP is temporal-order plasticity
+   over pattern steps, not spike trains; spatial anchors are hash-based
+   coordinates rather than physical motion.
+
+
+---
+
+## Extensions (not part of the 22 components)
+
+- **`plugins/adam_research`** — detached research plugin. Provides an
+  authoritative time block, a heartbeat, and guarded web research through
+  OpenCode free models. Core touchpoints are four hooks in `plugins.py`
+  (`before_prompt`, `research`, `on_turn`, `status`); with no plugin configured
+  behaviour is unchanged. Not covered by the COGNET equations or citations.
