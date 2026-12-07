@@ -67,6 +67,7 @@ class TestChat:
         with TestClient(app) as client:
             resp = client.post("/chat", json={"message": "hi", "user_id": "Alice"})
         assert resp.status_code == 200
+        mock_agent.chat.assert_called_once_with("hi", user_id="Alice")
         data = resp.json()
         assert data["reply"] == "Hello from Adam."
 

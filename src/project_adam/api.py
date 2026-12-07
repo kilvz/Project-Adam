@@ -6,6 +6,7 @@ import queue
 import uuid
 from typing import List
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 import uvicorn
@@ -15,6 +16,15 @@ from . import get_cached_agent
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Project Adam API", version="1.0.0")
+
+# Browser clients (the human-evaluation page) call this API cross-origin.
+# Restrict allow_origins before exposing it publicly.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 MODEL_ID = "adam-cognet"
 
@@ -103,6 +113,8 @@ def chat(req: ChatRequest):
             senses["image"] = base64.b64decode(req.image_base64)
         if req.audio_base64:
             senses["audio"] = base64.b64decode(req.audio_base64)
+        if req.user_id:
+            senses["user_id"] = req.user_id
         reply = agent.chat(req.message, **senses)
         user = agent._current_user if hasattr(agent, "_current_user") else None
         return ChatResponse(reply=reply, user_id=user or req.user_id)

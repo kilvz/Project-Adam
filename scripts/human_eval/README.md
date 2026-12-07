@@ -15,6 +15,16 @@ coherent, in-character, or helpful. This kit collects those judgements.
 - **Controls**: include 5 prompts whose answers are known-good (curated) and 5
   known-bad (deliberately degenerate) to check rater calibration.
 
+## Hosting for participants
+
+The REST API is ready for a web front end:
+
+- `POST /chat` with `{"message": ..., "user_id": "participant-42"}` — each id
+  gets its own profile, adapter and latent partition in the same process.
+- CORS is enabled; restrict `allow_origins` before public deployment.
+- Log each `(participant_id, message, reply)` pair so ratings can be tied back
+  to responses.
+
 ## Steps
 
 ```bash

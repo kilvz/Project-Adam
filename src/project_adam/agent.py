@@ -483,7 +483,8 @@ class CognitiveAgent:
         logger.info("[feedback] previous reply %+.2f (strength %.2f) -> reward %.2f",
                     signal, strength, new)
 
-    def chat(self, user_input, token_callback=None, image=None, audio=None):
+    def chat(self, user_input, token_callback=None, image=None, audio=None,
+             user_id=None):
         with self._model_lock:
             if self._model_status == "loading":
                 return "My model is currently loading. Please wait a moment and try again."
@@ -496,7 +497,15 @@ class CognitiveAgent:
 
         known_names = self.user_profiles.list_users()
         detected = self.language.detect_user(user_input, known_names)
-        if detected:
+        # An explicit id (API / web client) takes precedence over name detection,
+        # so many participants can share one process.
+        explicit_user = str(user_id).strip() if user_id else ""
+        if explicit_user:
+            if explicit_user != getattr(self, "_current_user", "") and getattr(self, "_current_user", ""):
+                self.working_memory.clear()
+            self.current_profile = self.user_profiles.set_current(explicit_user)
+            self._switch_adapter(explicit_user)
+        elif detected:
             is_new = detected not in known_names
             if detected != getattr(self, "_current_user", "") and getattr(self, "_current_user", ""):
                 self.working_memory.clear()
