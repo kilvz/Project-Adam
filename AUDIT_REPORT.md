@@ -4,7 +4,7 @@
 > (20 components, 25 files, 366 tests; some cited code has since moved or been
 > rewritten). For the current state use `architecture.md` (including its
 > "Known deviations" section), `docs/references.md`, and
-> `tests/test_behavioral_conformance.py`. Current suite: 717 tests, 32 files,
+> `tests/test_behavioral_conformance.py`. Current suite: 720 tests, 33 files,
 > 17 MCP tools.
 
 **Date:** 2026-06-13  

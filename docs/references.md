@@ -135,10 +135,9 @@ The equation-level comparison between the implemented mechanisms and the papers
 is maintained in [`WIRING_AUDIT.md`](WIRING_AUDIT.md#4-journal-fidelity-of-the-repaired-links).
 Two items are explicitly contested rather than "done":
 
-- **EFE sign.** The spec writes `G = -ΣQ·logP + ΣKL`; `world_model.efe` follows
-  it. The common reading of Friston et al. (2015) is `G = -pragmatic - epistemic`
-  (KL subtracted). The code was not silently changed; the discrepancy is
-  recorded for review.
+- **EFE sign (resolved).** `G = -pragmatic - epistemic` per Friston et al.
+  (2015); `world_model.efe` was corrected from `+KL` to `-KL`. The earlier
+  version rewarded uncertainty. Covered by a conformance test.
 - **STDP.** `diffmemory._stdp_update` pairs layer activations at `t` and `t+1`,
   not spike times. This is the spec's simplification, not a biophysical model.
 

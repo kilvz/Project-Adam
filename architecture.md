@@ -334,7 +334,8 @@ Where `Complexity(z)` is measured as mutual information between input and latent
 #### 4c. Social Feature Learning (SFL) — Prospect-Theoretic
 - Social features `f ∈ {majority_opinion, expert_endorsement, popularity, ...}` encoded alongside non-social features
 - **Asymmetric weighting** (Rev H): negative social signals (disapproval, disagreement) weighted λ = 2.25× more than positive (approval, agreement)
-- Reference-dependent social valuation: `expected_social = avg_sfl_q` from profile, deviations below reference weighted more heavily
+- Reference point: the current `Q(f)` estimate (the same target as the update
+  below); `avg_sfl_q` is the profile-level aggregate kept for reporting
 - Same RL mechanism learns associations between social features and reward:
   ```
   Q(f) ← Q(f) + α · w(p) · v(R - Q(f))
@@ -410,7 +411,7 @@ PFC gating (Rev J): `compute_gate(conf_prior, relevance) → [0,1]` — controls
 **Slow path (deliberate, model-based):**
 - **Active inference** (Rev M): expected free energy for exploration:
   ```
-  G(π) = -Σ Q(o|π)·log P(o) + Σ KL[Q(s|o,π) || Q(s|π)]
+  G(π) = -Σ Q(o|π)·log P(o) - Σ KL[Q(s|o,π) || Q(s|π)]
   ```
   Pragmatic term (prefer high-reward outcomes) + Epistemic term (prefer info-gaining actions)
 - World model simulation + tree search → trajectory scoring → world model consult
@@ -537,7 +538,7 @@ OFFLINE PHASE (consolidation, "sleep"):
 
 ## Implementation
 
-The full implementation lives at `src/project_adam/` — 22 components across 35 source files, 717 tests (incl. 57 architecture compliance tests, 15 behavioral conformance tests and 13 alignment-gap tests).
+The full implementation lives at `src/project_adam/` — 22 components across 35 source files, 720 tests (incl. 57 architecture compliance tests, 15 behavioral conformance tests, 15 alignment-gap tests and 1 forgetting test).
 
 ```
  1. SensoryEncoders: Stacked β-VAE (predictive coding hierarchy), precision-weighted prediction
@@ -608,13 +609,14 @@ faithful from what is nominal.
    calibration, partition divergence, CLS mixing). There is no human study, no
    benchmark score, and no claim of human-likeness.
 7. **Catastrophic-forgetting resistance (property 11)** is implemented (CLS
-   interleaving) and its mixing ratio is measured, but a two-task forgetting
-   experiment has not been run.
+   interleaving) and measured: `scripts/forgetting_eval.py` teaches 8 facts,
+   consolidates, teaches 8 more, consolidates, and both sets remain retrievable
+   (8/8 top-1 before and after). Scope: knowledge stores; the LoRA adapter is
+   protected separately by the held-out eval gate.
 8. **Reward is a proxy.** `_learn_from_turn` scores the reply's outcome
    (relevance, echo, repetition, informativeness) and blends it with an
    engagement prior; explicit feedback is a delayed reward. It is not a human
    label and should not be described as ground truth.
-9. **EFE sign is contested.** The formula above (`-ΣQ·logP + ΣKL`) is what
-   `world_model.efe` implements, but the common reading of Friston et al. (2015)
-   subtracts the epistemic term. Kept as specified and flagged in
-   `docs/WIRING_AUDIT.md`; not silently changed.
+9. **EFE uses the paper's sign.** `world_model.efe` computes
+   `expected_cost − information_gain` (`-pragmatic - KL`), matching Friston et
+   al. (2015); the earlier spec/code added KL, which rewarded uncertainty.

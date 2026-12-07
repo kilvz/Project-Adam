@@ -66,7 +66,7 @@ wiring fix. They are listed so the next audit does not rediscover them.
 |---|---|---|
 | TD(λ) + eligibility traces | Sutton & Barto 1998; Schultz et al. 1997 | ✅ update rule and RPE shape faithful |
 | Probability weighting | Tversky & Kahneman 1992 | ✅ now applied in TD and SFL; γ is the rounded 0.65 |
-| Expected free energy | Friston et al. 2015 | 🟡 spec's `+KL` term is contested; the paper's common form is `-pragmatic - epistemic`. Code matches the spec; flagged, not silently changed |
+| Expected free energy | Friston et al. 2015 | ✅ corrected to `-pragmatic - KL` (was `+KL`, which rewarded uncertainty); predictor trained online + offline |
 | Amortized outcome predictor | Friston et al. 2015 (approximation) | 🟡 the paper uses rollouts; the MLP is an explicit engineering shortcut |
 | Entity anchoring → grid replay | Moser et al. 2008 | 🟡 metric anchors are hash-based (symbolic→metric), not physical motion |
 | STDP | Markram 1997; Bi & Poo 1998 | 🟡 code pairs layer activations at t and t+1, not spike timings |
@@ -83,5 +83,6 @@ wiring fix. They are listed so the next audit does not rediscover them.
 - Two-task forgetting experiment.
 - 150M model training.
 - Vision/audio are reachable but not triggered from text chat (by design).
-- EFE sign question above; `SFL` reference point is the current Q, not the
-  profile's `avg_sfl_q` as §4c words it.
+- SFL reference point: spec now states the current Q(f), matching the code.
+- Multimodal input is opt-in (`chat(..., image=, audio=)`); text chat does not
+  probe for sensors.

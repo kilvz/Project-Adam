@@ -14,7 +14,7 @@ Four axes are distinguished below, because they fail in different ways:
 | Axis | Status | Basis |
 |---|---|---|
 | Specification ↔ code | 🟢 aligned (22/22 faithful; 3 open limitations, not deviations) | code inspection + 57 compliance tests + 9 gap tests |
-| Code ↔ tests | 🟢 aligned | 717 tests, 709 pass without GPU; 15 behavioral + 13 gap tests |
+| Code ↔ tests | 🟢 aligned | 720 tests, 712 pass without GPU; 15 behavioral + 15 gap + forgetting |
 | Docs ↔ code | 🟢 aligned (was not) | every stale count/claim fixed; `docs/history/` intentionally frozen |
 | Citations ↔ papers | 🟢 aligned (was not) | 18 references checked against Crossref/PubMed/full text |
 | Runtime end-to-end | 🟡 partially verified | ZeroLM chat + LoRA verified; integration tests blocked by GPU occupancy |
@@ -31,7 +31,7 @@ Six gaps were found by auditing code against `architecture.md`; all six are fixe
 | G1 | Reward was read from the **prompt** (`sentiment·0.6 + length·0.3`) before the reply existed; every learner consumed it | critical | `compute_outcome_reward()` scores the reply; `_learn_from_turn()` closes the loop after generation; `_apply_delayed_feedback()` credits the previous reply on the next turn |
 | G2 | Online LoRA was self-imitation: top-5 own replies, 64 tokens, fresh optimizer each time, reward from G1 | high | replay buffer, persistent optimizer, 512-token window, negatives kept, L2 anchor, eval gate with rollback |
 | G3 | No test asserted a behavioral claim; the suite checked file/attribute presence | high | `tests/test_behavioral_conformance.py` (15 tests) |
-| G4 | Docs disagreed with code (13/15/17 tools, 374/366/717 tests, stale audit) | medium | all counts reconciled; audit marked historical; Known-deviations section added |
+| G4 | Docs disagreed with code (13/15/17 tools, 374/366/720 tests, stale audit) | medium | all counts reconciled; audit marked historical; Known-deviations section added |
 | G5 | The from-scratch backend **never loaded**: `agent.py` imported `adam_zero`, the package is `zerollm`; plus a bf16/float32 adapter crash | high | `adam_zero/` alias package + import fallback; LoRA inherits dtype/device |
 | G6 | TD learning rate 1e-3 was ~50× too small for the reward scale; RPE grew instead of converging | medium | `TDCore(lr=5e-2)`; RPE 0.23 → 0.06 in 30 turns |
 | G7 | Spec contradiction: self-talk stored in WM (§6) vs "never seen by the LM" (§7a) | low | code now filters `[self-talk]` from `build_prompt` |
@@ -92,7 +92,7 @@ demonstration does not.
 | 8 | Curiosity / expected information gain | ✅ | 🟡 formula faithful; behavior unmeasured |
 | 9 | Spaced retrieval practice | ✅ | ✅ `test_self_play_grades_retrieval_difficulty` |
 | 10 | Individual differences emerge | ✅ per-user latent partition | ✅ deterministic, divergence measured (|Δcos| ≈ 0.11) |
-| 11 | Catastrophic-forgetting resistance | ✅ CLS | 🟡 mixing ratio measured; two-task retention not run |
+| 11 | Catastrophic-forgetting resistance | ✅ CLS | ✅ two-task retention 8/8 (knowledge stores) |
 | 12 | Metacognitive calibration | ✅ methods | 🟡 harness shows honest > inverted, no external validation |
 
 Property 10 is the only one with **no** implementation. It is now listed under
@@ -126,7 +126,7 @@ Still open (documented in the spec):
 
 | File | Was | Now |
 |---|---|---|
-| `README.md` | 374 tests, 13 tools, v1.8.0, "no stubs" | 717 tests, 17 tools, v1.9.0, What's-new, known-deviations pointer |
+| `README.md` | 374 tests, 13 tools, v1.8.0, "no stubs" | 720 tests, 17 tools, v1.9.0, What's-new, known-deviations pointer |
 | `architecture.md` | 15 tools, wrong citation attributions, no deviations list | 17 tools, corrected citations, references pointer, deviations list, self-talk resolved |
 | `AUDIT_REPORT.md` | presented 366/20/25 as current | marked historical, counts corrected in banner |
 | `docs/training.md` | "5 reward-sorted episodes, negatives skipped" | new LoRA pipeline (replay, gate, anchor) and outcome reward formula |
@@ -172,9 +172,9 @@ All 18 DOIs resolve. `Damasio 1996` is a review, not an empirical report.
 | `test_architecture.py` | 57 | pass | structure/formulas present as specified |
 | `test_behavioral_conformance.py` | 15 | pass | delayed credit assignment, outcome≠prompt, 2.25× asymmetry, PFC admission, adapter gate accept/reject, CLS interleaving, difficulty grading, somatic instruction |
 | `test_emergent.py` | 14 | pass (stable after pinning a stochastic test) | longitudinal signals: RPE, Q, confidence, consolidation |
-| `test_alignment_gaps.py` | 13 | pass | precision per dim, MI bound, learned grid, partition, perception |
+| `test_alignment_gaps.py` | 15 | pass | precision per dim, MI bound, learned grid, partition, perception |
 | remaining unit tests | 610 | pass | component contracts |
-| **Project-Adam total** | **709** | **pass** | excludes 8 integration tests |
+| **Project-Adam total** | **712** | **pass** | excludes 8 integration tests |
 | integration tests | 8 | **not run** | require an exclusive GPU; `llama-server` pid 84477 holds 11.7 GB |
 | adam-zero | 17 | pass | tokenizer, causality, generation, export, real-model LoRA step, alias identity |
 | `scripts/behavioral_eval.py` | — | run | loss aversion 2.1×, gate monotonic, calibration honest>inverted, |Δcos| 0.11, CLS 0.38 |
@@ -205,8 +205,8 @@ agent's brain, and it **does** adapt while chatting.
    (`scripts/behavioral_eval.py`: loss-aversion ratio ≈2.03, gate monotonic,
    calibration honest > inverted, partition divergence ≈0.11, CLS old fraction
    ≈0.38). There is still no human study or benchmark.
-2. **Forgetting experiment.** CLS interleaving is implemented and measured;
-   a two-task retention experiment is not run.
+2. **Forgetting experiment.** Done for the knowledge stores (8/8 retained);
+   the LM adapter is covered by the eval gate, not by this experiment.
 3. **Integration tests** were not executed here (GPU occupied). They must be run
    on a free GPU before release.
 4. **150M model** not trained: recipe and timings are in
