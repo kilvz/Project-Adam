@@ -17,6 +17,15 @@ from .config import (BASE_MODEL, MODEL_0_5B,
                      get_memory_dir, get_4bit_config,
                      BACKEND_CONFIG, SELF_PLAY_CONFIG, DIFFMEMORY_CONFIG, SOMATIC_CONFIG)
 
+try:  # optional: from-scratch ZeroLM backend (pip install adam-zero)
+    from adam_zero.backend import is_zero_model_dir, load_zero_model
+    from adam_zero.lora import apply_lora, zero_lora
+    _HAS_ZERO_BACKEND = True
+except ImportError:
+    _HAS_ZERO_BACKEND = False
+    is_zero_model_dir = lambda path: False  # noqa: E731
+    load_zero_model = apply_lora = zero_lora = None
+
 logger = logging.getLogger(__name__)
 from .persona import Persona
 from .profiles import UserProfileManager
@@ -45,28 +54,40 @@ class CognitiveAgent:
         is_4bit = False
         self.model = None
         self.tokenizer = None
-        candidates = MODEL_CHAIN
-        for candidate in candidates:
+        self._zero_backend = False
+        # A from-scratch ZeroLM directory can replace HF Qwen entirely.
+        if _HAS_ZERO_BACKEND and is_zero_model_dir(BASE_MODEL):
             try:
-                model_id = candidate
-                self.tokenizer = AutoTokenizer.from_pretrained(model_id)
-                if candidate == MODEL_0_5B:
-                    self.model = AutoModelForCausalLM.from_pretrained(
-                        model_id, torch_dtype=torch.float16, device_map=DEVICE,
-                    )
-                    is_4bit = False
-                else:
-                    self.model = AutoModelForCausalLM.from_pretrained(
-                        model_id,
-                        quantization_config=get_4bit_config(),
-                        device_map=DEVICE, torch_dtype=torch.float16,
-                    )
-                    is_4bit = True
-                break
+                self.model, self.tokenizer = load_zero_model(BASE_MODEL, device=DEVICE)
+                self._zero_backend = True
+                logger.info("Loaded ZeroLM (from-scratch) backend: %s", BASE_MODEL)
             except Exception as e:
-                is_4bit = False
-                logger.warning("Failed to load %s: %s", candidate, e)
-                continue
+                logger.warning("ZeroLM load failed (%s) — falling back to HF", e)
+                self.model = None
+                self.tokenizer = None
+        if self.model is None:
+            candidates = MODEL_CHAIN
+            for candidate in candidates:
+                try:
+                    model_id = candidate
+                    self.tokenizer = AutoTokenizer.from_pretrained(model_id)
+                    if candidate == MODEL_0_5B:
+                        self.model = AutoModelForCausalLM.from_pretrained(
+                            model_id, torch_dtype=torch.float16, device_map=DEVICE,
+                        )
+                        is_4bit = False
+                    else:
+                        self.model = AutoModelForCausalLM.from_pretrained(
+                            model_id,
+                            quantization_config=get_4bit_config(),
+                            device_map=DEVICE, torch_dtype=torch.float16,
+                        )
+                        is_4bit = True
+                    break
+                except Exception as e:
+                    is_4bit = False
+                    logger.warning("Failed to load %s: %s", candidate, e)
+                    continue
 
         self.model_name = model_id if self.model is not None else None
         self.backend = BACKEND_CONFIG.get("mode", "local")
@@ -134,7 +155,13 @@ class CognitiveAgent:
         self._current_adapter = "base"
         self._adapter_dir = get_memory_dir() / "adapters"
         self._adapter_dir.mkdir(exist_ok=True)
-        if self.model is not None and _HAS_PEFT:
+        if self.model is not None and self._zero_backend:
+            wrapped = apply_lora(self.model, targets=("q_proj", "v_proj"), r=8, alpha=16)
+            self.model.eval()
+            lora_trainable = sum(p.numel() for p in self.model.parameters() if p.requires_grad)
+            logger.info("ZeroLM LoRA adapters: %d projections, %s trainable params (%s)",
+                        wrapped, f"{lora_trainable:,}", self._current_adapter)
+        elif self.model is not None and _HAS_PEFT:
             self._lora_config = LoraConfig(
                 r=8, lora_alpha=16, target_modules=["q_proj", "v_proj"],
                 lora_dropout=0.05, bias="none", task_type="CAUSAL_LM",
@@ -828,6 +855,9 @@ class CognitiveAgent:
                             param.copy_(state[name])
             except Exception as e:
                 logger.warning("Failed to load adapter for %s: %s", user, e)
+        elif self._zero_backend:
+            # No saved adapter for this user: start from the pristine model.
+            zero_lora(self.model)
         self._current_adapter = user
         self._save_cognitive_state()
 
