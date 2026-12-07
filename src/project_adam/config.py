@@ -167,6 +167,8 @@ OUTCOME_CONFIG = {
     "feedback_weight": 0.75,
 }
 
+PLUGIN_CONFIG = {"paths": []}
+
 SELF_PLAY_CONFIG = {
     "enabled": False,
     "interval_seconds": 120,
@@ -292,6 +294,10 @@ def load_config(path=None):
             mode = "local" if HARDWARE_TIER == "low" else "api"
 
         BACKEND_CONFIG["mode"] = mode
+
+    plugins = cfg.get("plugins", [])
+    if isinstance(plugins, list):
+        PLUGIN_CONFIG["paths"] = [str(p) for p in plugins]
 
     lora = cfg.get("lora", {})
     if isinstance(lora, dict) and lora:

@@ -424,7 +424,8 @@ class ActionSelector:
     def _slow_path(self, user_input, context=None, user_profile=None,
                    sfl_q=None, temperature=0.7, token_callback=None,
                    confidence=None, uncertainty=None, prompt_budget=None,
-                   somatic_bias=0.0, time_pressure=0.0):
+                   somatic_bias=0.0, time_pressure=0.0, extra_system=None,
+                   instruction_override=None):
         if self.td_core is not None:
             features = [0.5, 0.5, sfl_q if sfl_q else 0.5, 0.0, 0.0, 0.0, 0.0]
             policy_probs = self.td_core.get_policy(features)
@@ -493,6 +494,8 @@ class ActionSelector:
             meta_action, confidence, traj_score, wm_state,
             somatic_bias, time_pressure, persona=self.persona,
         )
+        if instruction_override:
+            instruction = instruction_override + " " + instruction
 
         if traj_score is not None:
             temperature = max(0.3, min(0.9, temperature + traj_score * 0.1 + (traj_uncertainty or 0) * 0.05))
@@ -513,12 +516,14 @@ class ActionSelector:
             instruction=instruction,
             token_callback=token_callback,
             prompt_budget=prompt_budget,
+            extra_system=extra_system,
         )
         return reply, used_search, web_context, meta_action
 
     def select(self, user_input, context, user_profile=None,
                sfl_q=None, temperature=0.7, token_callback=None,
-               time_pressure=0.0, somatic_bias=0.0):
+               time_pressure=0.0, somatic_bias=0.0, extra_system=None,
+               instruction_override=None):
         if not isinstance(user_input, str) or not user_input.strip():
             return "", False, None, "proceed"
 

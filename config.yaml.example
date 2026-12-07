@@ -69,3 +69,6 @@ outcome:
   outcome_weight: 0.7        # reply-scored component
   prior_weight: 0.3          # engagement prior read from the prompt
   feedback_weight: 0.75      # weight of explicit feedback on the previous reply
+
+# Optional detached plugins (paths are modules or package directories)
+plugins: []

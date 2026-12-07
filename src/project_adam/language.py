@@ -197,7 +197,7 @@ class LanguageInterface:
 
     def generate(self, messages, meta_action=None, token_callback=None,
                  temperature=0.7, user_profile=None, instruction=None,
-                 memory_context=None, prompt_budget=None):
+                 memory_context=None, prompt_budget=None, extra_system=None):
         used_search = False
         web_context = None
         if self.web_search is not None:
@@ -221,7 +221,8 @@ class LanguageInterface:
         msgs = list(messages)
         system = self.build_prompt(user_profile, memory_context, web_context,
                                    meta_action, instruction=instruction,
-                                   prompt_budget=prompt_budget)
+                                   prompt_budget=prompt_budget,
+                                   extra_system=extra_system)
         if system:
             msgs.insert(0, {"role": "system", "content": system})
 
@@ -250,7 +251,8 @@ class LanguageInterface:
         return reply, used_search, web_context
 
     def build_prompt(self, user_profile, memory_context, web_context,
-                     meta_action, instruction=None, prompt_budget=None):
+                     meta_action, instruction=None, prompt_budget=None,
+                     extra_system=None):
         budget = prompt_budget if prompt_budget is not None else get_prompt_budget(self.model_name)
         used_tokens = 0
 
@@ -279,6 +281,13 @@ class LanguageInterface:
         # ── TIER 2: Instruction (replaces metacognitive state + meta action) ──
         if instruction and room_for(instruction):
             fragments.append(commit(instruction))
+
+        # ── Plugin fragments: authoritative time / verified research ────
+        if extra_system:
+            for fragment in extra_system:
+                fragment = str(fragment)
+                if fragment and room_for(fragment):
+                    fragments.append(commit(fragment))
 
         # ── TIER 3: Compressed memory context (3 turns max) ────────────
         if memory_context:

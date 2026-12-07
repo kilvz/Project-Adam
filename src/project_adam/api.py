@@ -82,6 +82,15 @@ class ChatResponse(BaseModel):
     user_id: str = ""
 
 
+class ResearchRequest(BaseModel):
+    query: str
+    user_id: str = ""
+
+
+class ResearchResponse(BaseModel):
+    packet: dict | None = None
+
+
 # ── OpenAI-compatible endpoints ─────────────────────────────────────
 
 class Message(BaseModel):
@@ -129,6 +138,13 @@ def chat(req: ChatRequest):
         return ChatResponse(reply=reply, user_id=user or req.user_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/research", response_model=ResearchResponse)
+def research(req: ResearchRequest):
+    agent = get_agent()
+    packet = agent.plugins.research(req.query)
+    return ResearchResponse(packet=packet)
 
 
 @app.post("/chat/stream")

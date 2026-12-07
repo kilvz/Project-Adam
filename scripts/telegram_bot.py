@@ -297,7 +297,8 @@ class Bot:
             self.send(chat_id,
                       "Text, photos, voice notes and audio files are supported.\n"
                       "/voice on — speak every reply; /voice off — text only\n"
-                      "/id — your Telegram id\n/health — backend status")
+                      "/id — your Telegram id\n/health — backend status\n"
+                      "/research <question> — guarded web research")
             return
         if text.startswith("/id"):
             self.send(chat_id, f"your id: {user_id}")
@@ -309,6 +310,24 @@ class Bot:
             except Exception as exc:
                 self.send(chat_id, f"adam is unreachable: {exc}")
             return
+        if text.startswith("/research"):
+            query = text.split(maxsplit=1)[1].strip() if " " in text else ""
+            if not query:
+                self.send(chat_id, "usage: /research <question>")
+                return
+            self.typing(chat_id)
+            try:
+                r = requests.post(f"{ADAM_URL}/research", json={"query": query},
+                                  timeout=95)
+                packet = r.json().get("packet")
+                if packet and packet.get("summary"):
+                    self.send(chat_id, packet["summary"])
+                else:
+                    self.send(chat_id, "No reliable finding (need two independent sources).")
+            except Exception as exc:
+                self.send(chat_id, f"research failed: {exc}")
+            return
+
         if text.startswith("/voice"):
             arg = text.split(maxsplit=1)[1].strip().lower() if " " in text else ""
             if arg in ("on", "off"):

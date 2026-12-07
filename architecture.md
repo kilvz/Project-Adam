@@ -616,3 +616,14 @@ faithful from what is nominal.
    spec explicitly prefers this to rollouts); STDP is temporal-order plasticity
    over pattern steps, not spike trains; spatial anchors are hash-based
    coordinates rather than physical motion.
+
+
+---
+
+## Extensions (not part of the 22 components)
+
+- **`plugins/adam_research`** — detached research plugin. Provides an
+  authoritative time block, a heartbeat, and guarded web research through
+  OpenCode free models. Core touchpoints are four hooks in `plugins.py`
+  (`before_prompt`, `research`, `on_turn`, `status`); with no plugin configured
+  behaviour is unchanged. Not covered by the COGNET equations or citations.

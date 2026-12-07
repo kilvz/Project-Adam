@@ -1,3 +1,4 @@
+import re
 import time
 import torch
 import json
@@ -16,7 +17,7 @@ from .config import (BASE_MODEL, MODEL_0_5B,
                      MODEL_CHAIN, DEVICE, HARDWARE_TIER,
                      get_memory_dir, get_4bit_config,
                      BACKEND_CONFIG, SELF_PLAY_CONFIG, DIFFMEMORY_CONFIG,
-                     SOMATIC_CONFIG, LORA_CONFIG, OUTCOME_CONFIG)
+                     SOMATIC_CONFIG, LORA_CONFIG, OUTCOME_CONFIG, PLUGIN_CONFIG)
 
 try:  # optional: from-scratch ZeroLM backend
     from adam_zero.backend import is_zero_model_dir, load_zero_model
@@ -50,6 +51,7 @@ from .selector import ActionSelector
 from .rl_core import TDCore as _TDCore, detect_feedback
 from .world_model import WorldModel
 from .somatic import SomaticMarker
+from .plugins import PluginHost
 from .efficacy import SelfEfficacyTracker
 
 
@@ -315,6 +317,8 @@ class CognitiveAgent:
         from .persona_manager import PersonaManager
         self.persona_manager = PersonaManager()
 
+        self.plugins = PluginHost(self, PLUGIN_CONFIG.get("paths", []))
+
         self._idle_consolidation_thread = _threading.Thread(
             target=self._idle_consolidation_loop, daemon=True,
         )
@@ -522,6 +526,12 @@ class CognitiveAgent:
         current_username = self._current_user
         # Each user gets a stable latent partition (property 10).
         self.semantic_memory.set_identity(current_username)
+        self.plugins.on_turn(user_input)
+        extra_system = self.plugins.before_prompt()
+        time_q = bool(re.search(
+            r"\b(what time|what date|what day|current time|today|tonight)\b",
+            user_input, re.I,
+        ))
 
         # Delayed outcome: explicit feedback in THIS message evaluates the
         # PREVIOUS reply, so credit it to the previous episode before acting.
@@ -550,19 +560,30 @@ class CognitiveAgent:
             sem_conf = max([s for _, _, s in sem_retrieval], default=0)
             self.metacognitive.record_retrieval(sem_conf, bool(sem_retrieval))
             if sem_conf < 0.25:
-                result = self.web_search.search(user_input)
-                if result:
-                    for cat in ["name", "location", "likes", "preference", "dislikes"]:
-                        if cat in user_input.lower():
-                            self.semantic_memory.add(cat, result[:200])
-                            break
-                    else:
-                        self.semantic_memory.add("web_knowledge", result[:300])
-                    self.episodic_memory.add(f"[auto-search] {result[:200]}", reward=0.4, username=current_username)
-                knowledge = self.web_search.search_knowledge(user_input)
-                if knowledge:
-                    self.semantic_memory.add("knowledge", knowledge[:300])
-                    self.episodic_memory.add(f"[knowledge] {knowledge[:200]}", reward=0.3, username=current_username)
+                packet = self.plugins.research(user_input)
+                if packet and packet.get("summary"):
+                    extra_system.append(
+                        "Research finding (sources internally verified): "
+                        + packet["summary"]
+                    )
+                    self.episodic_memory.add(
+                        f"[research] {packet['summary'][:200]}",
+                        reward=0.6, username=current_username,
+                    )
+                else:
+                    result = self.web_search.search(user_input)
+                    if result:
+                        for cat in ["name", "location", "likes", "preference", "dislikes"]:
+                            if cat in user_input.lower():
+                                self.semantic_memory.add(cat, result[:200])
+                                break
+                        else:
+                            self.semantic_memory.add("web_knowledge", result[:300])
+                        self.episodic_memory.add(f"[auto-search] {result[:200]}", reward=0.4, username=current_username)
+                    knowledge = self.web_search.search_knowledge(user_input)
+                    if knowledge:
+                        self.semantic_memory.add("knowledge", knowledge[:300])
+                        self.episodic_memory.add(f"[knowledge] {knowledge[:200]}", reward=0.3, username=current_username)
 
         if facts:
             hypothesis = f"User seems to be sharing information about {' and '.join(c for c, _ in facts)}"
@@ -656,7 +677,20 @@ class CognitiveAgent:
             token_callback=token_callback,
             time_pressure=time_pressure,
             somatic_bias=somatic_bias,
+            extra_system=extra_system,
+            instruction_override=(
+                "Answer the user's question directly. For the current time or "
+                "date, state the exact value given in the context. Do not claim "
+                "to lack a clock."
+            ) if time_q else None,
         )
+
+        if time_q:
+            now_text = self.plugins.now_text()
+            if now_text:
+                # The persona prompt tends to role-play not having a clock;
+                # answer this factual question from the machine clock.
+                reply = f"It is {now_text}. I read that from the machine clock."
 
         reward, rpe, q_value = self._learn_from_turn(
             user_input, reply, prior, td_features, enc_complexity, text_complexity,
