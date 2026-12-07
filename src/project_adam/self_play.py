@@ -5,6 +5,7 @@ Implements Rev O: Spaced repetition scheduling with increasing intervals
 """
 
 import json
+import hashlib
 import logging
 import threading
 import time
@@ -46,6 +47,7 @@ class SelfPlayLearner:
         self.checkpoint_interval = config.get("checkpoint_interval", 50)
 
         self._query_history = deque(maxlen=config.get("max_recent_queries", 200))
+        self._recent_responses = deque(maxlen=200)
         self._checkpoint_path = get_memory_dir() / "self_play_checkpoint.json"
         self._load_checkpoint()
         self._run_immediately = threading.Event()
@@ -59,6 +61,7 @@ class SelfPlayLearner:
         self.stats = {
             "total_queries": 0,
             "total_trained": 0,
+            "rejected": 0,
             "current_strategy": None,
             "running": False,
             "started_at": None,
@@ -243,11 +246,17 @@ class SelfPlayLearner:
             (response, topic_key) tuple. topic_key is None if no topic could be extracted.
         """
         resp = self._call_teacher(query)
-        if not resp:
+        if not resp or not self._accept_pair(query, resp):
+            with self._stats_lock:
+                self.stats["rejected"] += 1
             return None, None
+        # Local self-generation is weaker evidence than an API teacher, so it
+        # carries a lower reward and therefore less weight in LoRA/consolidation.
+        source = getattr(self.agent, "_teacher_source", "unknown")
+        reward = self.reward if source == "api" else min(self.reward, 0.6)
         self.agent.episodic_memory.add(
             text=query,
-            reward=self.reward,
+            reward=reward,
             action=resp,
             context="self_play",
         )
@@ -440,6 +449,28 @@ class SelfPlayLearner:
             template = self._get_template("creative", difficulty, topic_clean)
             queries.append(template.format(topic=topic_clean))
         return queries[:n]
+
+    def _accept_pair(self, query, response):
+        """Quality gate for generated training pairs.
+
+        Rejects empty/very short answers, echoes of the query, and repeated
+        responses. Without it, a weak local teacher floods episodic memory with
+        degenerate pairs that the LoRA step then imitates.
+        """
+        text = str(response).strip()
+        if len(text) < 12:
+            return False
+        if text.lower() == str(query).strip().lower():
+            return False
+        q_words = set(str(query).lower().split())
+        r_words = set(text.lower().split())
+        if q_words and len(r_words & q_words) / max(len(r_words), 1) > 0.8:
+            return False
+        digest = hashlib.sha256(text.lower().encode("utf-8")).hexdigest()
+        if digest in self._recent_responses:
+            return False
+        self._recent_responses.append(digest)
+        return True
 
     # ── Teacher call ────────────────────────────────────────────────
 

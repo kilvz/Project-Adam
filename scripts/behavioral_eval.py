@@ -28,6 +28,9 @@ import random
 
 import numpy as np
 
+import tempfile
+
+from project_adam.config import set_memory_dir
 from project_adam.consolidator import OfflineConsolidator
 from project_adam.memory.semantic import SemanticMemory
 from project_adam.metacog import MetacognitiveController
@@ -114,6 +117,7 @@ def cls_interleaving_ratio(n_new: int = 8, n_old: int = 5) -> float:
 
 
 def main():
+    set_memory_dir(tempfile.mkdtemp(prefix="adam-eval-"))
     parser = argparse.ArgumentParser()
     parser.add_argument("--json", default="")
     args = parser.parse_args()

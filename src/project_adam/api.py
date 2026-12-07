@@ -52,6 +52,11 @@ def _completions_error_stream(req, message: str):
 class ChatRequest(BaseModel):
     message: str
     user_id: str = ""
+    # Optional raw senses, base64-encoded. Image = any format Pillow reads;
+    # audio = PCM WAV bytes. They are encoded by VisionEncoder/AudioEncoder and
+    # added to working memory next to the text turn.
+    image_base64: str = ""
+    audio_base64: str = ""
 
 class ChatResponse(BaseModel):
     reply: str
@@ -92,7 +97,13 @@ def chat(req: ChatRequest):
             return ChatResponse(reply="My model is currently loading. Please wait a moment and try again.")
         if agent._model_status == "error":
             return ChatResponse(reply=f"My model encountered an error: {agent._model_error}")
-        reply = agent.chat(req.message)
+        import base64
+        senses = {}
+        if req.image_base64:
+            senses["image"] = base64.b64decode(req.image_base64)
+        if req.audio_base64:
+            senses["audio"] = base64.b64decode(req.audio_base64)
+        reply = agent.chat(req.message, **senses)
         user = agent._current_user if hasattr(agent, "_current_user") else None
         return ChatResponse(reply=reply, user_id=user or req.user_id)
     except Exception as e:

@@ -167,6 +167,7 @@ class CognitiveAgent:
         self._lora_best_val = float("inf")
         self._lora_warned_no_model = False
         self._lora_seen = 0
+        self._teacher_source = "none"
         self._adapter_dir = get_memory_dir() / "adapters"
         self._adapter_dir.mkdir(exist_ok=True)
         if self.model is not None and self._zero_backend:
@@ -1005,7 +1006,7 @@ class CognitiveAgent:
         if image is not None:
             results["vision"] = self.process_image(image)
         if audio is not None:
-            if isinstance(audio, str):
+            if isinstance(audio, (str, bytes, bytearray)):
                 results["audio"] = self.process_audio(path=audio)
             else:
                 results["audio"] = self.process_audio(samples=audio)
@@ -1226,8 +1227,10 @@ class CognitiveAgent:
             reply = self.language._api_generate(messages, temperature=temperature,
                                                 max_tokens=max_tokens)
             if reply:
+                self._teacher_source = "api"
                 return reply.strip()
         if self.model is None or self.tokenizer is None:
+            self._teacher_source = "none"
             return ""
         text = self.tokenizer.apply_chat_template(
             messages, tokenize=False, add_generation_prompt=True
@@ -1235,6 +1238,7 @@ class CognitiveAgent:
         inputs = self.tokenizer(text, return_tensors="pt").to(DEVICE)
         with torch.no_grad():
             out = self.model.generate(**inputs, **gen_kwargs)
+        self._teacher_source = "local"
         return self.tokenizer.decode(out[0], skip_special_tokens=True).strip()
 
     def load_model(self, model_id):

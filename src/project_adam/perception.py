@@ -42,9 +42,10 @@ def image_to_features(source, size=IMAGE_SIZE) -> np.ndarray:
     return (np.asarray(img, dtype=np.float32).reshape(-1) / 255.0)
 
 
-def read_wav(path: str):
-    """Read a PCM WAV file -> (mono float32 samples in [-1, 1], sample_rate)."""
-    with wave.open(path, "rb") as wav:
+def read_wav(path):
+    """Read a PCM WAV file or bytes -> (mono float32 samples, sample_rate)."""
+    source = io.BytesIO(bytes(path)) if isinstance(path, (bytes, bytearray)) else path
+    with wave.open(source, "rb") as wav:
         sample_rate = wav.getframerate()
         channels = wav.getnchannels()
         width = wav.getsampwidth()

@@ -229,28 +229,64 @@ class WorldModel:
                 and len(self._outcome_predictor_buffer) % 8 == 0):
             self.train_outcome_predictor()
 
+    def _outcome_nll(self, items):
+        """Gaussian NLL for (state, policy, outcome) items, or None."""
+        if not items:
+            return None
+        states = torch.stack([b["state"] for b in items])
+        policies = torch.stack([b["policy"] for b in items])
+        outcomes = torch.tensor([b["outcome"] for b in items], dtype=torch.float32)
+        with torch.no_grad():
+            mean, logvar = self._outcome_predictor(states, policies)
+            var = torch.exp(logvar).clamp(min=1e-4)
+            nll = 0.5 * ((outcomes - mean) ** 2 / var + logvar)
+        return float(nll.mean())
+
     def train_outcome_predictor(self, batch_size=32):
-        """Train the amortized outcome predictor on recorded experiences."""
+        """Train the amortized outcome predictor with a held-out gate.
+
+        A random or overfitted predictor would steer action selection, so an
+        update that worsens held-out NLL is rolled back (same idea as the LoRA
+        gate). Returns the accepted training loss.
+        """
         self._ensure_outcome_predictor()
         buf = self._outcome_predictor_buffer
         if len(buf) < batch_size:
             return 0.0
         import random
-        batch = random.sample(buf, min(batch_size, len(buf)))
+
+        n_val = max(4, len(buf) // 5)
+        val_items = buf[-n_val:]
+        train_pool = buf[:-n_val] or buf
+        batch = random.sample(train_pool, min(batch_size, len(train_pool)))
+
         states = torch.stack([b["state"] for b in batch])
         policies = torch.stack([b["policy"] for b in batch])
         outcomes = torch.tensor([b["outcome"] for b in batch], dtype=torch.float32)
 
+        val_before = self._outcome_nll(val_items)
+        snapshot = {k: v.detach().clone() for k, v in self._outcome_predictor.state_dict().items()}
+
         self._outcome_predictor.train()
         self._outcome_predictor_optimizer.zero_grad()
         mean, logvar = self._outcome_predictor(states, policies)
-        # Gaussian negative log-likelihood loss
         var = torch.exp(logvar)
         loss = F.mse_loss(mean, outcomes) + 0.5 * (logvar + (outcomes - mean) ** 2 / var).mean()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(self._outcome_predictor.parameters(), 1.0)
         self._outcome_predictor_optimizer.step()
         self._outcome_predictor.eval()
+
+        val_after = self._outcome_nll(val_items)
+        if (val_before is not None and val_after is not None
+                and val_after > val_before * 1.05 + 1e-3):
+            self._outcome_predictor.load_state_dict(snapshot)
+            return 0.0
+
+        if val_after is not None:
+            self._outcome_best_val = min(
+                getattr(self, "_outcome_best_val", float("inf")), val_after,
+            )
         self._outcome_train_steps = getattr(self, "_outcome_train_steps", 0) + 1
         return loss.item()
 

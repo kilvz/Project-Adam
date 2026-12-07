@@ -82,7 +82,8 @@ class DiffMemory:
                  device="cpu", loss_fn="mse",
                  gradient_surprise_scale=0.5,
                  hebbian_lr=1e-4, hebbian_decay=0.01,
-                 stdp_lr=1e-5, ensemble_size=3,
+                 stdp_lr=1e-5, stdp_window=3, stdp_tau=1.0,
+                 stdp_ltd_ratio=0.5, ensemble_size=3,
                  developmental_noise_std=0.01,
                  retention_recency_weight=0.3):
         self.dim = dim
@@ -98,6 +99,9 @@ class DiffMemory:
         self.hebbian_lr = hebbian_lr
         self.hebbian_decay = hebbian_decay
         self.stdp_lr = stdp_lr
+        self.stdp_window = max(1, int(stdp_window))
+        self.stdp_tau = max(1e-3, float(stdp_tau))
+        self.stdp_ltd_ratio = float(stdp_ltd_ratio)
         self.ensemble_size = ensemble_size
         self.developmental_noise_std = developmental_noise_std
         self.retention_recency_weight = retention_recency_weight
@@ -126,7 +130,7 @@ class DiffMemory:
         self._pattern_lock = threading.Lock()
 
         # STDP buffer: stores (pre, post) from last sequence step
-        self._stdp_buffer = None
+        self._stdp_buffer = []
 
     def _add_developmental_noise(self, std=None):
         """Perturb model weights with N(0, σ²) — Rev N step 3b.
@@ -175,27 +179,40 @@ class DiffMemory:
                     )
 
     def _stdp_update(self, model, current_pre, current_post):
-        """Apply STDP: Δw = lr·(pre_t · post_{t+1}).
+        """Asymmetric STDP over the last `stdp_window` patterns.
 
-        For sequence sensitivity: the pre-activation at step t is paired
-        with the post-activation at step t+1.
+        For every lag k, pre-activations at t-k are paired with post-activations
+        at t (LTP, `A+·exp(-k/τ)`) and post-activations at t-k are paired with
+        pre-activations at t (LTD, `A-·exp(-k/τ)`, A- = stdp_ltd_ratio·A+).
+        This is temporal-order plasticity over pattern steps, not a
+        biophysical spike-train simulation.
         """
-        if self._stdp_buffer is None:
-            self._stdp_buffer = (current_pre, current_post)
+        if not current_pre or not current_post:
             return
-        prev_pre, _ = self._stdp_buffer
-        lr_s = self.stdp_lr
+        self._stdp_buffer.append((current_pre, current_post))
+        if len(self._stdp_buffer) > self.stdp_window:
+            self._stdp_buffer = self._stdp_buffer[-self.stdp_window:]
+        if len(self._stdp_buffer) < 2:
+            return
+
+        pre_cur, post_cur = self._stdp_buffer[-1]
         with torch.no_grad():
-            for idx, layer in enumerate(model.layers):
-                if not isinstance(layer, nn.Linear):
-                    continue
-                if idx >= len(prev_pre) or idx >= len(current_post):
-                    continue
-                pre_t = prev_pre[idx]                # from step t
-                post_t1 = current_post[idx]           # from step t+1
-                grad_w = pre_t.T @ post_t1
-                layer.weight.add_(lr_s * grad_w)
-        self._stdp_buffer = (current_pre, current_post)
+            for lag in range(1, len(self._stdp_buffer)):
+                pre_prev, post_prev = self._stdp_buffer[-1 - lag]
+                decay = math.exp(-lag / self.stdp_tau)
+                a_plus = self.stdp_lr * decay
+                a_minus = self.stdp_lr * self.stdp_ltd_ratio * decay
+                for idx, layer in enumerate(model.layers):
+                    if not isinstance(layer, nn.Linear):
+                        continue
+                    if idx >= len(pre_prev) or idx >= len(post_cur):
+                        continue
+                    # weight is (out, in): post^T @ pre
+                    ltp = post_cur[idx].T @ pre_prev[idx]
+                    layer.weight.add_(a_plus * ltp)
+                    if idx < len(pre_cur) and idx < len(post_prev):
+                        ltd = post_prev[idx].T @ pre_cur[idx]
+                        layer.weight.sub_(a_minus * ltd)
 
     def _train_ensemble(self, emb, texts=None, idx=None, episode_ids=None, surprise=None):
         """Train all ensemble members on a single embedding.
@@ -216,6 +233,8 @@ class DiffMemory:
 
             # Hebbian plasticity (dual learning signal)
             self._hebbian_update(model)
+            # Spike-timing asymmetry across consecutive stored patterns
+            self._stdp_update(model, model._saved_pres, model._saved_posts)
 
         # Cache pattern text and episode cross-index (Rev N reentry)
         text = texts[idx] if texts and idx < len(texts) else ""
@@ -266,7 +285,7 @@ class DiffMemory:
             embeddings = embeddings.float().to(self.device)
 
         self._momentum = 0.0
-        self._stdp_buffer = None
+        self._stdp_buffer = []
 
         for i in range(embeddings.shape[0]):
             emb = embeddings[i:i+1]

@@ -15,6 +15,9 @@ from __future__ import annotations
 
 import numpy as np
 
+import tempfile
+
+from project_adam.config import set_memory_dir
 from project_adam.memory.semantic import SemanticMemory
 
 
@@ -47,6 +50,7 @@ def top_category(memory, query):
 
 
 def main():
+    set_memory_dir(tempfile.mkdtemp(prefix="adam-eval-"))
     memory = SemanticMemory()
     memory.embedder = OrthogonalEmbedder()
     memory.set_identity("forgetting-eval")

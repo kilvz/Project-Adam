@@ -278,3 +278,52 @@ def test_multimodal_ingest_reaches_working_memory():
     added.clear()
     agent._ingest_multimodal(image="fake.png")
     assert "unavailable" in added[0][1]
+
+
+def test_stdp_pairs_temporal_order_with_correct_orientation():
+    import types
+
+    from project_adam.memory.diffmemory import DiffMemory
+
+    layer = torch.nn.Linear(3, 2, bias=False)
+    model = types.SimpleNamespace(layers=[layer])
+    dm = DiffMemory(dim=3, ensemble_size=1, stdp_lr=0.1, stdp_window=3)
+
+    pre = [torch.ones(1, 3)]
+    post = [torch.ones(1, 2)]
+    before = layer.weight.detach().clone()
+
+    dm._stdp_update(model, pre, post)   # first pattern only fills the buffer
+    assert torch.allclose(layer.weight, before)
+    dm._stdp_update(model, pre, post)   # lag-1 LTP (and smaller LTD)
+
+    delta = layer.weight.detach() - before
+    assert delta.shape == (2, 3)
+    assert float(delta.mean()) > 0  # A+ > A-
+
+
+def test_stdp_is_wired_into_training():
+    import inspect
+
+    from project_adam.memory.diffmemory import DiffMemory
+
+    src = inspect.getsource(DiffMemory._train_ensemble)
+    assert "_stdp_update" in src
+
+
+def test_self_play_rejects_degenerate_pairs():
+    import types
+
+    from project_adam.self_play import SelfPlayLearner
+
+    learner = SelfPlayLearner(agent=types.SimpleNamespace(), config={"interval_seconds": 1})
+
+    assert not learner._accept_pair("hello", "hi")                    # too short
+    assert not learner._accept_pair("tell me about grace", "tell me about grace")  # echo
+    assert learner._accept_pair(
+        "tell me about grace", "Grace is unearned favour in Christian theology."
+    )
+    # Same answer again is rejected as a duplicate.
+    assert not learner._accept_pair(
+        "another question", "Grace is unearned favour in Christian theology."
+    )
