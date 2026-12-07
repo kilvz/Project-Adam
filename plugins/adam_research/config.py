@@ -13,8 +13,9 @@ DEFAULTS = {
         "agent": {
             "model": "opencode/deepseek-v4.1-flash-free",
             "fallback_models": [
-                "opencode/glm-5.3-flash-free",
-                "opencode/qwen3.6-plus-free",
+                "opencode/tinsel-alpha-free",
+                "opencode/flint-40b-free",
+                "opencode/big-pickle",
             ],
             "timeout": 60,
             "max_pages": 3,

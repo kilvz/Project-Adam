@@ -25,7 +25,8 @@ opencode run --model opencode/deepseek-v4.1-flash-free \
   --agent researcher --format json --archived "<prompt>"
 ```
 
-Fallbacks: `opencode/glm-5.3-flash-free`, `opencode/qwen3.6-plus-free`. The
+Fallbacks (verified to exist in the current free list):
+`opencode/tinsel-alpha-free`, `opencode/flint-40b-free`, `opencode/big-pickle`. The
 `researcher` agent is defined in `sandbox/.opencode/agent/researcher.md` with
 all tools disabled; it only reads the quotes in its prompt.
 
